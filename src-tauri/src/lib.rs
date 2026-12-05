@@ -1,0 +1,209 @@
+mod airplay;
+mod audio;
+mod h264;
+mod hub;
+mod settings;
+mod stream;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use tauri::ipc::{Channel, Response};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+
+use airplay::{Receiver, SlotStatus};
+use hub::{DeviceInfo, Hub};
+use settings::Settings;
+
+struct AppState {
+    hub: Arc<Hub>,
+    settings: Mutex<Settings>,
+    receivers: Mutex<Vec<Option<Receiver>>>,
+    statuses: Mutex<Vec<SlotStatus>>,
+    settings_path: PathBuf,
+    data_dir: PathBuf,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// (Re)start every AirPlay slot from current settings.
+fn restart_airplay(app: &AppHandle, state: &AppState) {
+    let settings = lock(&state.settings).clone();
+    let mut receivers = lock(&state.receivers);
+    receivers.clear(); // Drop stops the old servers before new ones bind the same ports
+
+    let mut statuses = Vec::new();
+    for (i, slot) in settings.airplay_slots.iter().enumerate() {
+        if !slot.enabled {
+            receivers.push(None);
+            statuses.push(SlotStatus::Stopped);
+            continue;
+        }
+        let keyfile = state.data_dir.join(format!("airplay-{i}.pem"));
+        let app2 = app.clone();
+        let auto_open = settings.auto_open_viewer;
+        let on_start: airplay::OnVideoStart = Arc::new(move |id: &str| {
+            if auto_open {
+                let (app, id) = (app2.clone(), id.to_string());
+                std::thread::spawn(move || open_viewer_window(&app, &id));
+            }
+        });
+        match airplay::start(i, slot, &settings, &keyfile, state.hub.clone(), on_start) {
+            Ok(r) => {
+                statuses.push(SlotStatus::Running { port: r.port });
+                receivers.push(Some(r));
+            }
+            Err(message) => {
+                log::error!("slot {i}: {message}");
+                statuses.push(SlotStatus::Error { message });
+                receivers.push(None);
+            }
+        }
+    }
+    *lock(&state.statuses) = statuses;
+}
+
+fn viewer_label(device_id: &str) -> String {
+    let safe: String = device_id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    format!("viewer-{safe}")
+}
+
+fn open_viewer_window(app: &AppHandle, device_id: &str) {
+    let label = viewer_label(device_id);
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let url = format!("viewer?id={}", urlencoding(device_id));
+    let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+        .title(format!("Mirror - {device_id}"))
+        .inner_size(480.0, 860.0)
+        .min_inner_size(200.0, 200.0)
+        .build();
+    if let Err(e) = built {
+        log::error!("open viewer {device_id}: {e}");
+    }
+}
+
+fn urlencoding(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn get_settings(state: State<'_, AppState>) -> Settings {
+    lock(&state.settings).clone()
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<Vec<SlotStatus>, String> {
+    let settings = settings.sanitized();
+    settings.save(&state.settings_path).map_err(|e| e.to_string())?;
+    *lock(&state.settings) = settings;
+    restart_airplay(&app, &state);
+    Ok(lock(&state.statuses).clone())
+}
+
+#[tauri::command]
+fn new_mac() -> String {
+    settings::random_mac()
+}
+
+#[tauri::command]
+fn get_slot_status(state: State<'_, AppState>) -> Vec<SlotStatus> {
+    lock(&state.statuses).clone()
+}
+
+#[tauri::command]
+fn get_devices(state: State<'_, AppState>) -> Vec<DeviceInfo> {
+    state.hub.devices()
+}
+
+#[tauri::command]
+fn subscribe_video(state: State<'_, AppState>, device_id: String, on_packet: Channel<Response>) {
+    state.hub.stream(&device_id).subscribe(on_packet);
+}
+
+#[tauri::command]
+async fn open_viewer(app: AppHandle, device_id: String) {
+    open_viewer_window(&app, &device_id);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .level(log::LevelFilter::Info)
+                .max_file_size(5_000_000)
+                .build(),
+        )
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let config_dir = app.path().app_config_dir()?;
+            let data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+            let settings_path = config_dir.join("settings.json");
+            let settings = Settings::load(&settings_path);
+            // persist generated MACs right away so slot identity is stable
+            if let Err(e) = settings.save(&settings_path) {
+                log::warn!("could not save settings: {e}");
+            }
+            let state = AppState {
+                hub: Arc::new(Hub::new(app.handle().clone())),
+                settings: Mutex::new(settings),
+                receivers: Mutex::default(),
+                statuses: Mutex::default(),
+                settings_path,
+                data_dir,
+            };
+            app.manage(state);
+            let handle = app.handle().clone();
+            std::thread::spawn(move || restart_airplay(&handle, &handle.state::<AppState>()));
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // closing the main window quits the app (viewers are secondary)
+            if window.label() == "main" {
+                if let tauri::WindowEvent::Destroyed = event {
+                    let app = window.app_handle();
+                    lock(&app.state::<AppState>().receivers).clear();
+                    app.exit(0);
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            save_settings,
+            new_mac,
+            get_slot_status,
+            get_devices,
+            subscribe_video,
+            open_viewer
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewer_labels_are_window_safe() {
+        assert_eq!(viewer_label("airplay-0"), "viewer-airplay-0");
+        assert_eq!(viewer_label("scrcpy:R58M 1"), "viewer-scrcpy-R58M-1");
+    }
+
+    #[test]
+    fn urlencoding_escapes_reserved() {
+        assert_eq!(urlencoding("a b&c"), "a%20b%26c");
+    }
+}

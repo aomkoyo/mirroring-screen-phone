@@ -1,0 +1,11 @@
+[package]
+name = "uxplay-sys"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Static build of UxPlay's AirPlay server library with a small C facade"
+links = "uxplay"
+build = "build.rs"
+
+[build-dependencies]
+cc = "1"

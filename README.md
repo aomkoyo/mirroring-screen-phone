@@ -1,170 +1,66 @@
-# OBS AirPlay Receiver
+# Mirroring Screen Phone
 
-[![Build](https://github.com/aomkoyo/obs-airplay-receiver/actions/workflows/build.yml/badge.svg)](https://github.com/aomkoyo/obs-airplay-receiver/actions/workflows/build.yml)
-[![License: LGPL v2.1](https://img.shields.io/badge/License-LGPL_v2.1-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/aomkoyo/obs-airplay-receiver)](https://github.com/aomkoyo/obs-airplay-receiver/releases)
+A desktop app that shows your phone's screen on your computer.
 
-An OBS Studio plugin that receives **AirPlay screen mirroring** from Apple devices (iPhone, iPad, Mac) on Windows and displays it as a video source with synchronized audio.
+- **iPhone / iPad**: built-in AirPlay Screen Mirroring. You can run several receivers at once, one device each.
+- **Android**: Miracast (Windows) and scrcpy over USB or Wi-Fi (all OSes). *Planned. See the roadmap.*
+- Each device opens in its own viewer window. Clean mode hides the controls, so OBS can capture the window.
 
-> **Built entirely with [Claude Code](https://claude.ai/code)** (Anthropic's AI coding agent) — from protocol implementation to CI/CD pipeline. This project is a Windows port of [mika314/obs-airplay](https://github.com/mika314/obs-airplay), using [UxPlay](https://github.com/FDH2/UxPlay)'s battle-tested AirPlay 2 protocol library.
+It is built with [Tauri v2](https://v2.tauri.app/) (Rust + Svelte 5 + Tailwind + shadcn-svelte). It is a fork of [obs-airplay-receiver](https://github.com/aomkoyo/obs-airplay-receiver), the original OBS plugin, and its git history is kept.
 
-## Features
+## Status
 
-- **Screen Mirroring** - Receive AirPlay screen mirroring as a native OBS source
-- **Audio Support** - AAC audio decoded and synced with video
-- **Configurable Resolution** - Set width and height to match your scene layout
-- **Configurable FPS** - Control the maximum frame rate of the mirrored stream
-- **Auto Discovery** - mDNS/Bonjour advertisement so Apple devices find the receiver automatically
-- **Portable Decoding Runtime** - Bundles FFmpeg 7 so OBS's internal FFmpeg version can change safely
-- **Low Latency** - Direct H.264 frame pipeline with minimal buffering
+| Feature | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| AirPlay mirroring (video + audio) | ✅ | planned | planned |
+| Multiple AirPlay receivers | ✅ | planned | planned |
+| Android via scrcpy | planned | planned | planned |
+| Android via Miracast | planned | n/a (macOS has no Wi-Fi Direct API) | n/a |
+| Recording | planned | planned | planned |
 
-## Requirements
+## Using it
 
-- **OBS Studio 30.0+** (single Windows x64 build for OBS 30, 31, and 32+)
-- **Windows 10/11 64-bit**
-- **Apple Bonjour** - Required for mDNS discovery so Apple devices can find the receiver. The setup exe offers to download and install it from Apple automatically (checked by default, skipped if Bonjour is already installed). For the zip install, get [Bonjour Print Services](https://swcdn.apple.com/content/downloads/52/06/071-03198/djcqm50b49h4o03eetqwowrdpf4o9sx71z/Bonjour64.msi) manually.
+1. Start the app. The first receiver ("`<PC name>` Mirror") starts advertising at once.
+2. On the iPhone, open Control Center → **Screen Mirroring** and pick the receiver.
+3. A viewer window opens. Hover over it for the controls:
+   - pin it always-on-top
+   - make it fullscreen (`F` or double-click)
+   - turn on **clean mode** (`H`), which hides the controls
+4. **OBS**: add a *Window Capture* source and pick the window titled `Mirror - <device>`. Set **Capture Method** to *Windows 10 (1903 and up)*. The BitBlt method captures WebView windows as black. A minimized window is not captured.
 
-## Installation
+### Requirements (Windows)
 
-1. Download the latest release `.zip` from the [Releases](../../releases) page
-2. Extract the zip contents
-3. Run `install.bat` as Administrator, or manually copy the files:
-   - `obs-airplay-receiver.dll` to `%PROGRAMDATA%\obs-studio\plugins\obs-airplay-receiver\bin\64bit\`
-   - `libcrypto-*-x64.dll` to the same directory
-   - `avcodec-61.dll`, `avutil-59.dll`, `swscale-8.dll`, and
-     `swresample-5.dll` to the same directory
-4. Restart OBS Studio
+- Windows 10/11 x64. The WebView2 runtime ships with Windows 11.
+- **Apple Bonjour**, which lets Apple devices find the PC. It is installed with iTunes and with [Bonjour Print Services](https://support.apple.com/kb/DL999).
+- The firewall must allow the app on private networks. Windows asks the first time the app runs. Slot *n* uses TCP `7000+10n` and `7100+10n`, and UDP `6000+10n`, `6001+10n` and `7011+10n`.
 
-To uninstall, run `uninstall.bat` as Administrator or delete the `%PROGRAMDATA%\obs-studio\plugins\obs-airplay-receiver` folder.
+## Building
 
-## Usage
+You need Rust (stable), Node 22 with pnpm, VS Build Tools 2022 (C++ workload) and OpenSSL 3+. Get OpenSSL from `scoop install openssl` or set `OPENSSL_DIR`.
 
-1. Start OBS Studio
-2. Click **+** under Sources and select **AirPlay Receiver**
-3. Configure the source settings:
-   - **Server Name** - How the receiver appears on Apple devices (default: "OBS AirPlay Receiver")
-   - **Width / Height** - Resolution of the received stream
-   - **Max FPS** - Maximum frame rate
-4. On your Apple device, open **Control Center** > **Screen Mirroring** and select the server name
-5. The mirrored screen appears in OBS with audio
+```bash
+pnpm install
+bash scripts/fetch-deps.sh   # FFmpeg 7.1 LGPL SDK -> src-tauri/deps/ffmpeg
+pnpm tauri dev               # run
+pnpm tauri build             # NSIS installer
+```
 
-### Firewall
+Tests: `pnpm test` (frontend) and `cargo test` in `src-tauri/` (Rust, including a link test of the native libs).
 
-If your Apple device cannot find the receiver, make sure Windows Firewall allows:
-- **TCP port 7000** (AirPlay)
-- **UDP port 5353** (mDNS/Bonjour)
+### Layout
 
-## Building from Source
-
-### Prerequisites
-
-- Visual Studio 2019 or 2022 with C/C++ workload (MSVC compiler)
-- CMake 3.16+
-- OpenSSL (install via `choco install openssl` or Scoop)
-- Git (for submodules)
-
-### Steps
-
-All commands below should be run from a **VS Developer Command Prompt**.
-
-1. **Clone with submodules**
-   ```bash
-   git clone --recursive https://github.com/aomkoyo/obs-airplay-receiver.git
-   cd obs-airplay-receiver
-   ```
-
-2. **Download dependencies** into the `deps/` directory:
-   - **OBS Studio SDK** (30.0.0 compatibility baseline) - extract to
-     `deps/obs-sdk/obs-studio-30.0.0/`
-     ```bash
-     curl -L -o deps/obs-sdk.zip https://github.com/obsproject/obs-studio/archive/refs/tags/30.0.0.zip
-     cd deps && mkdir obs-sdk && cd obs-sdk && tar -xf ../obs-sdk.zip && cd ..\..
-     ```
-   - **FFmpeg 7.1 LGPL shared SDK/runtime** - extract to
-     `deps/ffmpeg7-runtime/`; it must contain `include/`, `lib/`, and `bin/`
-   - **libplist 2.7.0** - extract to `deps/libplist-2.7.0/`
-
-3. **Generate import libraries** from OBS DLLs:
-   ```bat
-   lib /def:deps\obs.def /out:deps\obs.lib /machine:x64
-   lib /def:deps\w32-pthreads.def /out:deps\w32-pthreads.lib /machine:x64
-   ```
-
-4. **Build libplist**
-   ```bat
-   cd deps\libplist-2.7.0
-   mkdir build && cd build
-   cmake .. -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl
-   nmake
-   cd ..\..\..
-   ```
-
-5. **Build UxPlay libraries** (playfair, llhttp, airplay)
-   ```bat
-   cd deps\uxplay-build
-   mkdir build && cd build
-   cmake .. -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl
-   nmake
-   cd ..\..\..
-   ```
-
-6. **Build the plugin**
-   ```bat
-   mkdir build && cd build
-   cmake .. -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl
-   nmake
-   ```
-
-7. The output `obs-airplay-receiver.dll` will be in the `build/` directory.
-
-## Troubleshooting
-
-- **Device doesn't see the receiver** - Check that Bonjour is installed and Windows Firewall allows TCP 7000 and UDP 5353
-- **No audio** - Ensure the source's audio monitoring is enabled in the OBS audio mixer
-- **Error 126 / plugin not loaded after an OBS update** - Reinstall from the full
-  v2.2.0+ zip or installer; all four bundled FFmpeg DLLs must be beside the plugin
-- **One client at a time** - AirPlay screen mirroring supports a single connected device
-
-## Built with Claude Code
-
-This entire project — from initial protocol implementation through debugging, Windows porting, CI/CD pipeline, and installer — was built using [Claude Code](https://claude.ai/code), Anthropic's AI coding agent. The development process included:
-
-- Porting UxPlay's POSIX-only AirPlay library to Windows (patching pthreads, sockets, endianness, timing)
-- Debugging real-time AirPlay connections with an actual iPhone
-- Building a complete CI pipeline that downloads and compiles 5 dependencies from source
-- Creating an Inno Setup installer for one-click installation
-
-## Credits
-
-- [UxPlay](https://github.com/FDH2/UxPlay) - Open-source AirPlay 2 server (core protocol: FairPlay, pairing, encryption)
-- [mika314/obs-airplay](https://github.com/mika314/obs-airplay) - Original OBS AirPlay plugin for Linux (inspiration and reference)
-- [FFmpeg](https://ffmpeg.org/) - H.264 and AAC-ELD decoding
-- [OBS Studio](https://obsproject.com/) - Plugin API
-- [libplist](https://github.com/libimobiledevice/libplist) - Apple binary plist format
-- [OpenSSL](https://www.openssl.org/) - Cryptography (AES, SHA, Ed25519)
-
-## Contributing
-
-Contributions welcome! Please open an issue or pull request.
-
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-
-Only `obs-airplay-receiver.dll` and the installer built by this repository's GitHub Actions workflow are signed. Bundled third-party DLLs (FFmpeg, OpenSSL) are shipped as published by their upstream projects.
-
-Team roles:
-- Committers and reviewers: [aomkoyo](https://github.com/aomkoyo)
-- Approvers: [aomkoyo](https://github.com/aomkoyo)
-
-Every release signing request is approved manually by an approver.
-
-### Privacy policy
-
-This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
-
-The plugin only advertises itself on the local network (mDNS/Bonjour) and accepts AirPlay connections that the user starts from their own Apple device. It contains no telemetry, analytics, or update checks.
+- `src-tauri/crates/uxplay-sys/` builds a vendored and pre-patched copy of [UxPlay](https://github.com/FDH2/UxPlay) v1.73.6, plus libplist 2.7.0 and pthreads-win32, using the `cc` crate. No CMake is needed. It also contains `shim/mirror_shim.c`, a small C facade, and `shim/audio_decoder.c`, the FFmpeg AAC-ELD/ALAC decoder from the OBS plugin.
+- `src-tauri/src/` holds the Rust side:
+  - the AirPlay slots
+  - the stream hub, which sends H.264 to the viewers over a Tauri channel
+  - cpal audio
+  - settings
+- `src/` holds the Svelte UI. The viewer decodes H.264 with **WebCodecs**.
 
 ## License
 
-LGPL-2.1 — same as UxPlay, which this project depends on. See [LICENSE](LICENSE).
+GPL-3.0-or-later, because the app links UxPlay (GPL-3.0). Bundled FFmpeg is LGPL. libplist is LGPL-2.1. pthreads-win32 is LGPL.
+
+## Credits
+
+[UxPlay](https://github.com/FDH2/UxPlay) · [mika314/obs-airplay](https://github.com/mika314/obs-airplay) · [FFmpeg](https://ffmpeg.org/) · [libplist](https://github.com/libimobiledevice/libplist) · [OpenSSL](https://www.openssl.org/) · [Tauri](https://tauri.app/) · [shadcn-svelte](https://shadcn-svelte.com/)

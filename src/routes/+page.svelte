@@ -5,6 +5,7 @@
   import { Input } from "$lib/components/ui/input/index.js";
   import { Switch } from "$lib/components/ui/switch/index.js";
   import { Toaster } from "$lib/components/ui/sonner/index.js";
+  import SystemCheck from "$lib/components/SystemCheck.svelte";
   import AndroidPanel from "$lib/components/AndroidPanel.svelte";
   import PlusIcon from "@lucide/svelte/icons/plus";
   import XIcon from "@lucide/svelte/icons/x";
@@ -213,9 +214,10 @@
       </div>
     </header>
 
-    <div class="min-h-0 flex-1 overflow-y-auto px-8 pb-8">
+    <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-8 pb-8">
+      <SystemCheck />
       {#if devices.length === 0}
-        <div class="empty grid h-full place-items-center">
+        <div class="empty grid flex-1 place-items-center py-10">
           <div class="max-w-sm text-center">
             <SmartphoneIcon class="mx-auto size-8 text-muted-foreground" />
             <p class="mt-4 text-sm font-medium">Mirror an iPhone or iPad</p>
@@ -227,7 +229,7 @@
           </div>
         </div>
       {:else}
-        <div class="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
+        <div class="mt-4 grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
           {#each devices as d (d.id)}
             <article class="tile rounded-xl border border-border bg-card p-4">
               <div class="flex items-center gap-2">

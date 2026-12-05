@@ -87,3 +87,15 @@ export const stopRecording = (deviceId: string) => invoke<string | null>("stop_r
 export const recordingPath = (deviceId: string) => invoke<string | null>("recording_path", { deviceId });
 export const onRecordingStopped = (cb: (id: string) => void): Promise<UnlistenFn> =>
   listen<{ id: string }>("recording-stopped", (e) => cb(e.payload.id));
+
+export interface Check {
+  id: string;
+  label: string;
+  status: "ok" | "warn" | "missing";
+  detail: string;
+  /** fix button label, when the app can fix it */
+  fix: string | null;
+}
+export const systemCheck = () => invoke<Check[]>("system_check");
+/** May show a Windows admin (UAC) prompt. */
+export const systemFix = (id: string) => invoke<void>("system_fix", { id });

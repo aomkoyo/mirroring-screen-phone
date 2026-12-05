@@ -45,6 +45,11 @@
       "deps/platform-tools/AdbWinUsbApi.dll": "adb/AdbWinUsbApi.dll",
       "deps/scrcpy-server": "scrcpy-server"
     },
-    "license": "GPL-3.0-or-later"
+    "license": "GPL-3.0-or-later",
+    "windows": {
+      "nsis": {
+        "installerHooks": "./windows/installer-hooks.nsh"
+      }
+    }
   }
 }

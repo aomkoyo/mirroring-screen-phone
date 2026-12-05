@@ -7,6 +7,7 @@ mod scrcpy;
 mod recorder;
 mod settings;
 mod sps;
+mod syscheck;
 mod stream;
 
 use std::collections::HashMap;
@@ -214,6 +215,19 @@ async fn adb_connect(state: State<'_, AppState>, address: String) -> Result<Stri
     }
 }
 
+#[tauri::command]
+async fn system_check(state: State<'_, AppState>) -> Result<Vec<syscheck::Check>, String> {
+    let adb_ok = state.adb.run(&["version"]).is_ok_and(|o| o.status.success());
+    let scrcpy_ok = state.scrcpy_server.exists();
+    tauri::async_runtime::spawn_blocking(move || syscheck::run(adb_ok, scrcpy_ok)).await.map_err(|e| e.to_string())?
+}
+
+/// Shows a UAC prompt when the fix needs admin; resolves once it is applied.
+#[tauri::command]
+async fn system_fix(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || syscheck::fix(&id)).await.map_err(|e| e.to_string())?
+}
+
 /// Recordings go to <Videos>/Mirroring Screen Phone/<file_name>.mkv.
 #[tauri::command]
 fn start_recording(
@@ -329,7 +343,9 @@ pub fn run() {
             open_viewer,
             start_recording,
             stop_recording,
-            recording_path
+            recording_path,
+            system_check,
+            system_fix
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

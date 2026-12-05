@@ -40,6 +40,8 @@ struct Inner {
     /// keyframe followed by all later packets (already encoded for the wire)
     gop: Vec<Vec<u8>>,
     gop_bytes: usize,
+    /// warned about overflow since the last keyframe
+    gop_warned: bool,
     first_ts: Option<u64>,
     /// debug: raw Annex-B dump when MIRROR_DUMP_H264 names a file
     dump: Option<std::fs::File>,
@@ -65,14 +67,17 @@ impl Stream {
         if key {
             g.gop.clear();
             g.gop_bytes = 0;
+            g.gop_warned = false;
         }
         if !g.gop.is_empty() {
             if g.gop_bytes + pkt.len() > MAX_GOP_BYTES {
-                log::warn!(
+                if !std::mem::replace(&mut g.gop_warned, true) {
+                    log::warn!(
                     "GOP cache full ({} packets, {} MB); late viewers will see artifacts until the next keyframe",
                     g.gop.len(),
                     g.gop_bytes / (1024 * 1024)
-                );
+                    );
+                }
                 g.gop.truncate(1);
                 g.gop_bytes = g.gop[0].len();
             } else {

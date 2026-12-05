@@ -1,6 +1,7 @@
 //! Audio playback: decoded PCM goes into a small ring buffer that a cpal output
 //! stream drains. The cpal stream lives on its own thread because `cpal::Stream`
 //! is not `Send` on every platform.
+use crate::stream::Stream;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -173,6 +174,8 @@ pub struct AudioSink {
     resampler: Option<Resampler>,
     player: Player,
     scratch: Vec<f32>,
+    /// recording tap (pre-volume)
+    stream: Arc<Stream>,
 }
 
 // SAFETY: the decoder pointer is owned exclusively by this sink and only used via &mut self.
@@ -180,7 +183,7 @@ unsafe impl Send for AudioSink {}
 
 impl AudioSink {
     /// AirPlay compression types: 2 = ALAC, 4 = AAC-LC, 8 = AAC-ELD.
-    pub fn for_airplay(ct: u8, user_gain: Arc<AtomicU32>) -> Result<Self, String> {
+    pub fn for_airplay(ct: u8, user_gain: Arc<AtomicU32>, stream: Arc<Stream>) -> Result<Self, String> {
         // SAFETY: create returns an owned decoder or NULL.
         let decoder = unsafe { ffi::audio_decoder_create() };
         if decoder.is_null() {
@@ -192,11 +195,11 @@ impl AudioSink {
             unsafe { ffi::audio_decoder_destroy(decoder) };
             return Err(format!("unsupported codec type {ct}"));
         }
-        Ok(Self { decoder, ct, in_rate: 0, resampler: None, player: Player::open(user_gain)?, scratch: Vec::new() })
+        Ok(Self { decoder, ct, in_rate: 0, resampler: None, player: Player::open(user_gain)?, scratch: Vec::new(), stream })
     }
 
     /// Interleaved stereo s16le at `rate` Hz (scrcpy `audio_codec=raw`).
-    pub fn for_pcm_s16(rate: u32, user_gain: Arc<AtomicU32>) -> Result<Self, String> {
+    pub fn for_pcm_s16(rate: u32, user_gain: Arc<AtomicU32>, stream: Arc<Stream>) -> Result<Self, String> {
         Ok(Self {
             decoder: std::ptr::null_mut(),
             ct: 0,
@@ -204,6 +207,7 @@ impl AudioSink {
             resampler: None,
             player: Player::open(user_gain)?,
             scratch: Vec::new(),
+            stream,
         })
     }
 
@@ -252,6 +256,7 @@ impl AudioSink {
     }
 
     fn play(&mut self, pcm: &[f32], rate: u32) {
+        self.stream.push_audio(pcm, rate);
         if self.resampler.is_none() || self.in_rate != rate {
             self.in_rate = rate;
             self.resampler = Some(Resampler::new(rate, self.player.rate));

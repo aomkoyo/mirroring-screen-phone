@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use tauri::ipc::{Channel, Response};
 
 use crate::h264;
+use crate::recorder::Recorder;
 
 const HEADER_LEN: usize = 18;
 pub const FLAG_KEY: u8 = 1;
@@ -45,6 +46,20 @@ struct Inner {
     first_ts: Option<u64>,
     /// debug: raw Annex-B dump when MIRROR_DUMP_H264 names a file
     dump: Option<std::fs::File>,
+    recorder: Option<Recorder>,
+}
+
+impl Inner {
+    /// Runs a recorder write; a failed write (disk full, file gone) ends the recording.
+    fn record(&mut self, f: impl FnOnce(&mut Recorder) -> std::io::Result<()>) {
+        let Some(r) = self.recorder.as_mut() else { return };
+        if let Err(e) = f(r) {
+            log::warn!("recording stopped: {e}");
+            if let Some(r) = self.recorder.take() {
+                let _ = r.finish();
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -97,6 +112,7 @@ impl Stream {
             use std::io::Write;
             let _ = f.write_all(payload);
         }
+        g.record(|r| r.video(payload, key, false));
         // a failed send means the viewer window closed: drop that subscriber
         g.subscribers.retain(|(_, c)| c.send(Response::new(pkt.clone())).is_ok());
     }
@@ -115,6 +131,37 @@ impl Stream {
     pub fn unsubscribe(&self, id: u32) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.subscribers.retain(|(i, _)| *i != id);
+    }
+
+    /// Decoded audio, interleaved stereo f32 (only kept while recording).
+    pub fn push_audio(&self, pcm: &[f32], rate: u32) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.record(|r| r.audio(pcm, rate));
+    }
+
+    /// Starts an .mkv recording; the cached GOP goes first so the file starts decodable.
+    pub fn start_recording(&self, path: &std::path::Path, width: u32, height: u32) -> Result<(), String> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.recorder.is_some() {
+            return Err("already recording".into());
+        }
+        let mut r = Recorder::create(path, width, height, g.gop.len()).map_err(|e| e.to_string())?;
+        for p in &g.gop {
+            r.video(&p[HEADER_LEN..], p[9] & FLAG_KEY != 0, true).map_err(|e| e.to_string())?;
+        }
+        g.recorder = Some(r);
+        Ok(())
+    }
+
+    /// Finishes the recording; None when nothing was recording.
+    pub fn stop_recording(&self) -> Option<Result<std::path::PathBuf, String>> {
+        let r = self.inner.lock().unwrap_or_else(|e| e.into_inner()).recorder.take()?;
+        Some(r.finish().map_err(|e| e.to_string()))
+    }
+
+    pub fn recording_path(&self) -> Option<std::path::PathBuf> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.recorder.as_ref().map(|r| r.path().to_path_buf())
     }
 
     /// Called on reconnect / resolution change: stale frames would confuse the decoder.

@@ -8,6 +8,9 @@
   import VolumeXIcon from "@lucide/svelte/icons/volume-x";
   import SparklesIcon from "@lucide/svelte/icons/sparkles";
   import GaugeIcon from "@lucide/svelte/icons/gauge";
+  import CircleIcon from "@lucide/svelte/icons/circle";
+  import SquareIcon from "@lucide/svelte/icons/square";
+  import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { invoke } from "@tauri-apps/api/core";
   import {
     getDevices,
@@ -15,6 +18,10 @@
     onDeviceDisconnected,
     onDevicesChanged,
     onSettingsChanged,
+    onRecordingStopped,
+    recordingPath,
+    startRecording,
+    stopRecording,
     setVolume,
     subscribeVideo,
     type DeviceInfo,
@@ -53,6 +60,10 @@
   // clean mode hides every overlay so OBS Window Capture gets only the phone image
   let clean = $state(false);
   let error = $state("");
+  // recording: start time (ms) while active
+  let recSince = $state<number | null>(null);
+  let recNow = $state(0);
+  let recNote = $state("");
 
   function applyDevice(list: DeviceInfo[]) {
     const d = list.find((x) => x.id === deviceId);
@@ -95,6 +106,8 @@
       p.setMode(settings.decoder);
       unsubs.push(await onSettingsChanged((s) => p.setMode(s.decoder)));
       applyDevice(await getDevices());
+      if (await recordingPath(deviceId)) recSince = Date.now(); // window reloaded mid-recording
+      unsubs.push(await onRecordingStopped((id) => id === deviceId && (recSince = null)));
       unsubs.push(await onDevicesChanged(applyDevice));
       unsubs.push(
         await onDeviceDisconnected((id) => {
@@ -112,6 +125,7 @@
       if (e.key === "Escape") win.setFullscreen(false);
       if (e.key === "m" || e.key === "M") prefs.muted = !prefs.muted;
       if (e.key === "s" || e.key === "S") showStats = !showStats;
+      if (e.key === "r" || e.key === "R") void toggleRecording();
     };
     window.addEventListener("keydown", onKey);
     return () => {
@@ -136,6 +150,45 @@
     pinned = !pinned;
     await win.setAlwaysOnTop(pinned);
   }
+
+  const pad = (n: number) => String(n).padStart(2, "0");
+
+  async function toggleRecording() {
+    recNote = "";
+    try {
+      if (recSince !== null) {
+        recSince = null;
+        const path = await stopRecording(deviceId);
+        if (path) {
+          recNote = "Saved";
+          await revealItemInDir(path);
+        }
+        return;
+      }
+      if (!stats) return;
+      const d = new Date();
+      const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
+      const name = `${(device?.name ?? "Mirror").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "")} ${stamp}`;
+      await startRecording(deviceId, name, stats.width, stats.height);
+      recSince = Date.now();
+    } catch (e) {
+      recSince = null;
+      recNote = String(e);
+    }
+  }
+
+  $effect(() => {
+    if (recSince === null) return;
+    recNow = Date.now();
+    const t = setInterval(() => (recNow = Date.now()), 1000);
+    return () => clearInterval(t);
+  });
+
+  const recElapsed = $derived.by(() => {
+    if (recSince === null) return "";
+    const s = Math.max(0, Math.floor((recNow - recSince) / 1000));
+    return `${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
+  });
 
   async function toggleFullscreen() {
     await win.setFullscreen(!(await win.isFullscreen()));
@@ -162,7 +215,18 @@
           {stats ? `${stats.width}×${stats.height} · ${stats.fps} fps · ${stats.hardware ? "GPU" : "CPU"}` : "—"}
         </p>
       </div>
-      <div class="flex gap-1">
+      <div class="flex items-center gap-1">
+        {#if recNote}<span class="max-w-40 truncate text-[11px] text-white/70" title={recNote}>{recNote}</span>{/if}
+        <button
+          class="icon rec"
+          data-on={recSince !== null}
+          disabled={!stats && recSince === null}
+          aria-label={recSince !== null ? "Stop recording (R)" : "Record (R)"}
+          title={recSince !== null ? "Stop recording (R)" : "Record to Videos/Mirroring Screen Phone (R)"}
+          onclick={toggleRecording}
+        >
+          {#if recSince !== null}<SquareIcon />{:else}<CircleIcon />{/if}
+        </button>
         <button class="icon" aria-pressed={pinned} aria-label="Always on top" title="Always on top" onclick={togglePin}><PinIcon /></button>
         <button class="icon" aria-label="Fullscreen (F)" title="Fullscreen (F)" onclick={toggleFullscreen}><MaximizeIcon /></button>
         <button class="icon" aria-pressed={showStats} aria-label="Latency stats (S)" title="Latency stats (S)" onclick={() => (showStats = !showStats)}><GaugeIcon /></button>
@@ -186,6 +250,10 @@
       <input class="range" type="range" min="0" max="1.5" step="0.05" bind:value={prefs.sharpness} aria-label="Sharpness" title="Sharpness (needs WebGL)" />
       <span class="w-8 font-mono text-[10px] text-white/60">{prefs.sharpness === 0 ? "off" : prefs.sharpness.toFixed(2)}</span>
     </footer>
+  {/if}
+
+  {#if recSince !== null && !clean}
+    <p class="rec-badge" aria-live="polite"><span></span>REC {recElapsed}</p>
   {/if}
 
   {#if showStats && stats?.latency && !clean}
@@ -307,6 +375,37 @@
   }
   .icon[aria-pressed="true"] {
     color: var(--live);
+  }
+  .icon.rec[data-on="true"] {
+    color: #ff4d4f;
+  }
+  .icon.rec[data-on="true"] :global(svg) {
+    fill: currentColor;
+  }
+  .icon:disabled {
+    opacity: 0.4;
+  }
+  /* stays visible while recording (unlike the hover toolbar) so it is never forgotten */
+  .rec-badge {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    translate: -50% 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgb(0 0 0 / 0.6);
+    color: #fff;
+    font: 11px/1.4 var(--font-mono, monospace);
+    pointer-events: none;
+  }
+  .rec-badge span {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #ff4d4f;
   }
   @media (prefers-reduced-motion: reduce) {
     .bar {

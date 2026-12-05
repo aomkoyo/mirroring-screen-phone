@@ -4,6 +4,7 @@ mod audio;
 mod h264;
 mod hub;
 mod scrcpy;
+mod recorder;
 mod settings;
 mod sps;
 mod stream;
@@ -213,6 +214,40 @@ async fn adb_connect(state: State<'_, AppState>, address: String) -> Result<Stri
     }
 }
 
+/// Recordings go to <Videos>/Mirroring Screen Phone/<file_name>.mkv.
+#[tauri::command]
+fn start_recording(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    device_id: String,
+    file_name: String,
+    width: u32,
+    height: u32,
+) -> Result<String, String> {
+    let bad = |c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c);
+    if file_name.trim().is_empty() || file_name.len() > 120 || file_name.contains("..") || file_name.chars().any(bad) {
+        return Err("invalid file name".into());
+    }
+    let dir = app.path().video_dir().map_err(|e| e.to_string())?.join("Mirroring Screen Phone");
+    let path = dir.join(format!("{}.mkv", file_name.trim()));
+    state.hub.stream(&device_id).start_recording(&path, width, height)?;
+    log::info!("{device_id}: recording to {}", path.display());
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+fn stop_recording(state: State<'_, AppState>, device_id: String) -> Result<Option<String>, String> {
+    match state.hub.stream(&device_id).stop_recording() {
+        None => Ok(None),
+        Some(r) => r.map(|p| Some(p.display().to_string())),
+    }
+}
+
+#[tauri::command]
+fn recording_path(state: State<'_, AppState>, device_id: String) -> Option<String> {
+    state.hub.stream(&device_id).recording_path().map(|p| p.display().to_string())
+}
+
 #[tauri::command]
 async fn open_viewer(app: AppHandle, device_id: String) {
     open_viewer_window(&app, &device_id);
@@ -291,7 +326,10 @@ pub fn run() {
             android_start,
             android_stop,
             adb_connect,
-            open_viewer
+            open_viewer,
+            start_recording,
+            stop_recording,
+            recording_path
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

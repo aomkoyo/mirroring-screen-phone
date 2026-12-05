@@ -82,7 +82,15 @@ impl Hub {
 
     pub fn remove(&self, id: &str) {
         let removed = self.devices.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-        self.stream(id).reset();
+        let stream = self.stream(id);
+        stream.reset();
+        if let Some(done) = stream.stop_recording() {
+            match &done {
+                Ok(path) => log::info!("{id}: recording saved to {}", path.display()),
+                Err(e) => log::warn!("{id}: recording failed: {e}"),
+            }
+            let _ = self.app.emit("recording-stopped", serde_json::json!({ "id": id }));
+        }
         if removed.is_some() {
             self.notify();
             let _ = self.app.emit("device-disconnected", id);

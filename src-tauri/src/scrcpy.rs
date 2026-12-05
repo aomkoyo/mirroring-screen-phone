@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::adb::Adb;
 use crate::audio::AudioSink;
+use crate::stream::Stream;
 use crate::hub::{DeviceInfo, Hub, Source};
 
 /// Must equal the version of the bundled scrcpy-server (scripts/fetch-deps.sh).
@@ -186,8 +187,9 @@ fn run(
         let stop_flag = Arc::new(AtomicBool::new(false));
         let f = stop_flag.clone();
         let gain = hub.volume(id);
+        let stream = hub.stream(id);
         let t = std::thread::spawn(move || {
-            if let Err(e) = audio_loop(audio, gain, &f) {
+            if let Err(e) = audio_loop(audio, gain, stream, &f) {
                 log::info!("scrcpy audio ended: {e}");
             }
         });
@@ -239,7 +241,7 @@ fn video_loop(video: &mut TcpStream, hub: &Hub, id: &str, stop: &AtomicBool) -> 
     Ok(())
 }
 
-fn audio_loop(mut audio: TcpStream, gain: Arc<AtomicU32>, stop: &AtomicBool) -> Result<(), String> {
+fn audio_loop(mut audio: TcpStream, gain: Arc<AtomicU32>, stream: Arc<Stream>, stop: &AtomicBool) -> Result<(), String> {
     let codec = read_u32(&mut audio)?;
     match codec {
         0 => return Err("device cannot capture audio (Android 11+ needed)".into()),
@@ -247,7 +249,7 @@ fn audio_loop(mut audio: TcpStream, gain: Arc<AtomicU32>, stop: &AtomicBool) -> 
         CODEC_RAW => {}
         other => return Err(format!("unexpected audio codec 0x{other:08x}")),
     }
-    let mut sink = AudioSink::for_pcm_s16(RAW_AUDIO_RATE, gain.clone())?;
+    let mut sink = AudioSink::for_pcm_s16(RAW_AUDIO_RATE, gain.clone(), stream.clone())?;
     let mut hdr = [0u8; 12];
     while !stop.load(Ordering::SeqCst) {
         audio.read_exact(&mut hdr).map_err(io_err)?;
@@ -259,7 +261,7 @@ fn audio_loop(mut audio: TcpStream, gain: Arc<AtomicU32>, stop: &AtomicBool) -> 
             audio.read_exact(&mut buf).map_err(io_err)?;
             if !config {
                 if !sink.is_alive() {
-                    sink = AudioSink::for_pcm_s16(RAW_AUDIO_RATE, gain.clone())?;
+                    sink = AudioSink::for_pcm_s16(RAW_AUDIO_RATE, gain.clone(), stream.clone())?;
                 }
                 sink.push_pcm_s16(&buf);
             }

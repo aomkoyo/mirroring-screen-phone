@@ -79,3 +79,11 @@ export const onDeviceError = (cb: (e: { id: string; message: string }) => void) 
 
 export const onSettingsChanged = (cb: (s: Settings) => void): Promise<UnlistenFn> =>
   listen<Settings>("settings-changed", (e) => cb(e.payload));
+
+/** Starts an .mkv recording in <Videos>/Mirroring Screen Phone; resolves to the file path. */
+export const startRecording = (deviceId: string, fileName: string, width: number, height: number) =>
+  invoke<string>("start_recording", { deviceId, fileName, width, height });
+export const stopRecording = (deviceId: string) => invoke<string | null>("stop_recording", { deviceId });
+export const recordingPath = (deviceId: string) => invoke<string | null>("recording_path", { deviceId });
+export const onRecordingStopped = (cb: (id: string) => void): Promise<UnlistenFn> =>
+  listen<{ id: string }>("recording-stopped", (e) => cb(e.payload.id));

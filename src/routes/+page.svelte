@@ -30,6 +30,12 @@
     { label: "1440p", w: 2560, h: 1440 },
   ];
 
+  const DECODERS = [
+    { value: "auto", label: "Auto", hint: "GPU, switching to CPU if the GPU decoder fails." },
+    { value: "gpu", label: "GPU", hint: "Hardware decoding only: lowest CPU use." },
+    { value: "cpu", label: "CPU", hint: "Software decoding, for PCs without a working GPU." },
+  ] as const;
+
   let saved = $state<Settings | null>(null);
   let draft = $state<Settings | null>(null);
   let statuses = $state<SlotStatus[]>([]);
@@ -166,6 +172,21 @@
               <button role="radio" aria-checked={draft.fps === f} class="seg flex-1 rounded-md py-1.5 text-xs font-medium" data-on={draft.fps === f} onclick={() => draft && (draft.fps = f)}>{f} fps</button>
             {/each}
           </div>
+          <h3 class="mt-4 text-xs text-muted-foreground">Android bitrate</h3>
+          <div class="mt-1.5 flex gap-1 rounded-lg bg-muted p-1" role="radiogroup" aria-label="Android bitrate">
+            {#each [4, 8, 16, 24] as mbps}
+              <button role="radio" aria-checked={draft.androidBitrateMbps === mbps} class="seg flex-1 rounded-md py-1.5 text-xs font-medium" data-on={draft.androidBitrateMbps === mbps} onclick={() => draft && (draft.androidBitrateMbps = mbps)}>{mbps} Mbps</button>
+            {/each}
+          </div>
+
+          <h3 class="mt-4 text-xs text-muted-foreground">Video decoding</h3>
+          <div class="mt-1.5 flex gap-1 rounded-lg bg-muted p-1" role="radiogroup" aria-label="Video decoding">
+            {#each DECODERS as d}
+              <button role="radio" aria-checked={draft.decoder === d.value} title={d.hint} class="seg flex-1 rounded-md py-1.5 text-xs font-medium" data-on={draft.decoder === d.value} onclick={() => draft && (draft.decoder = d.value)}>{d.label}</button>
+            {/each}
+          </div>
+          <p class="mt-1 text-[11px] text-muted-foreground">{DECODERS.find((d) => d.value === draft?.decoder)?.hint}</p>
+
           <label class="mt-4 flex items-center justify-between gap-3 text-sm">
             <span>Open a viewer when a device connects</span>
             <Switch bind:checked={draft.autoOpenViewer} />

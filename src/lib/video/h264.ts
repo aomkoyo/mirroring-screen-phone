@@ -1,15 +1,18 @@
 // Pure helpers for the Annex-B H.264 packets coming from the Rust hub.
 
-export const HEADER_LEN = 10;
+export const HEADER_LEN = 18;
 export const FLAG_KEY = 1;
 
 export interface Packet {
   timestampUs: number;
   key: boolean;
+  /** when the backend handed the packet to IPC, unix ms */
+  sentMs: number;
   data: Uint8Array;
 }
 
-/** Wire format: [0] kind | [1..9] timestamp µs LE | [9] flags | payload (see stream.rs). */
+/** Wire format: [0] kind | [1..9] timestamp µs | [9] flags | [10..18] sent unix µs |
+ *  payload, all little-endian (see stream.rs). */
 export function parsePacket(buf: ArrayBuffer): Packet | null {
   if (buf.byteLength <= HEADER_LEN) return null;
   const view = new DataView(buf);
@@ -17,6 +20,7 @@ export function parsePacket(buf: ArrayBuffer): Packet | null {
   return {
     timestampUs: Number(view.getBigUint64(1, true)),
     key: (view.getUint8(9) & FLAG_KEY) !== 0,
+    sentMs: Number(view.getBigUint64(10, true)) / 1000,
     data: new Uint8Array(buf, HEADER_LEN),
   };
 }

@@ -29,22 +29,24 @@ describe("codec string", () => {
 
 describe("parsePacket", () => {
   it("reads header fields", () => {
-    const buf = new ArrayBuffer(12);
+    const buf = new ArrayBuffer(20);
     const v = new DataView(buf);
     v.setUint8(0, 0);
     v.setBigUint64(1, 123456n, true);
     v.setUint8(9, 1);
-    v.setUint8(10, 0xaa);
-    v.setUint8(11, 0xbb);
+    v.setBigUint64(10, 7_500n, true);
+    v.setUint8(18, 0xaa);
+    v.setUint8(19, 0xbb);
     const p = parsePacket(buf)!;
     expect(p.timestampUs).toBe(123456);
     expect(p.key).toBe(true);
+    expect(p.sentMs).toBe(7.5);
     expect([...p.data]).toEqual([0xaa, 0xbb]);
   });
 
   it("rejects short or unknown packets", () => {
     expect(parsePacket(new ArrayBuffer(4))).toBeNull();
-    const buf = new ArrayBuffer(11);
+    const buf = new ArrayBuffer(19);
     new DataView(buf).setUint8(0, 9);
     expect(parsePacket(buf)).toBeNull();
   });

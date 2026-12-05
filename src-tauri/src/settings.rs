@@ -24,6 +24,10 @@ pub struct Settings {
     pub height: u32,
     pub fps: u32,
     pub auto_open_viewer: bool,
+    /// viewer video decoder: "auto" (GPU, CPU fallback), "gpu" or "cpu"
+    pub decoder: String,
+    /// Android (scrcpy) encoder bitrate
+    pub android_bitrate_mbps: u32,
 }
 
 impl Default for Settings {
@@ -38,6 +42,8 @@ impl Default for Settings {
             height: 1080,
             fps: 60,
             auto_open_viewer: true,
+            decoder: "auto".into(),
+            android_bitrate_mbps: 8,
         }
     }
 }
@@ -72,6 +78,10 @@ impl Settings {
         self.width = self.width.clamp(320, 3840);
         self.height = self.height.clamp(240, 2160);
         self.fps = self.fps.clamp(15, 60);
+        if !["auto", "gpu", "cpu"].contains(&self.decoder.as_str()) {
+            self.decoder = "auto".into();
+        }
+        self.android_bitrate_mbps = self.android_bitrate_mbps.clamp(1, 50);
         self
     }
 
@@ -116,11 +126,15 @@ mod tests {
             height: 1,
             fps: 500,
             auto_open_viewer: true,
+            decoder: "turbo".into(),
+            android_bitrate_mbps: 0,
         }
         .sanitized();
         assert_eq!(s.airplay_slots.len(), MAX_SLOTS);
         assert!(!s.airplay_slots[0].name.is_empty());
         assert!(is_valid_mac(&s.airplay_slots[0].mac));
         assert_eq!((s.width, s.height, s.fps), (3840, 240, 60));
+        assert_eq!(s.decoder, "auto");
+        assert_eq!(s.android_bitrate_mbps, 1);
     }
 }

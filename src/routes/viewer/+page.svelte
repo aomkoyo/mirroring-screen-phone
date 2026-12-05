@@ -4,13 +4,48 @@
   import PinIcon from "@lucide/svelte/icons/pin";
   import MaximizeIcon from "@lucide/svelte/icons/maximize";
   import EyeOffIcon from "@lucide/svelte/icons/eye-off";
-  import { getDevices, onDeviceDisconnected, onDevicesChanged, subscribeVideo, type DeviceInfo } from "$lib/api";
+  import Volume2Icon from "@lucide/svelte/icons/volume-2";
+  import VolumeXIcon from "@lucide/svelte/icons/volume-x";
+  import SparklesIcon from "@lucide/svelte/icons/sparkles";
+  import GaugeIcon from "@lucide/svelte/icons/gauge";
+  import { invoke } from "@tauri-apps/api/core";
+  import {
+    getDevices,
+    getSettings,
+    onDeviceDisconnected,
+    onDevicesChanged,
+    onSettingsChanged,
+    setVolume,
+    subscribeVideo,
+    type DeviceInfo,
+  } from "$lib/api";
   import { H264Player, type PlayerStats } from "$lib/video/player";
+  import { formatReport } from "$lib/video/latency";
 
   const deviceId = new URLSearchParams(location.search).get("id") ?? "";
   const win = getCurrentWindow();
+  const PREFS_KEY = `viewer:${deviceId}`;
+  const LATENCY_LOG_MS = 5000;
 
-  let canvas: HTMLCanvasElement;
+  interface Prefs {
+    volume: number;
+    muted: boolean;
+    sharpness: number;
+  }
+  const prefs = $state<Prefs>({ volume: 1, muted: false, sharpness: 0, ...loadPrefs() });
+
+  function loadPrefs(): Partial<Prefs> {
+    try {
+      return JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}");
+    } catch {
+      return {};
+    }
+  }
+
+  let flatCanvas: HTMLCanvasElement;
+  let glCanvas: HTMLCanvasElement;
+  let player: H264Player | null = null;
+  let showStats = $state(false);
   let device = $state<DeviceInfo | null>(null);
   let stats = $state<PlayerStats | null>(null);
   let connected = $state(true);
@@ -37,18 +72,35 @@
     // decoder died: start over from the backend's cached GOP (AirPlay rarely sends keyframes)
     const resubscribe = async () => {
       unsubVideo();
-      unsubVideo = await subscribeVideo(deviceId, (buf) => player.push(buf));
+      unsubVideo = await subscribeVideo(deviceId, (buf) => player?.push(buf));
     };
-    const player = new H264Player(canvas, (s) => (stats = s), () => void resubscribe());
+    const p = new H264Player(
+      { flat: flatCanvas, gl: glCanvas },
+      (s) => (stats = s),
+      () => void resubscribe(),
+    );
+    player = p;
     const unsubs: Array<() => void> = [() => unsubVideo()];
+    let lastLog = 0;
+    $effect.root(() => {
+      $effect(() => {
+        const s = stats;
+        if (!s?.latency || performance.now() - lastLog < LATENCY_LOG_MS) return;
+        lastLog = performance.now();
+        void invoke("report_latency", { deviceId, summary: `${formatReport(s.latency)} | ${s.hardware ? "gpu" : "cpu"} decode` });
+      });
+    });
     (async () => {
+      const settings = await getSettings();
+      p.setMode(settings.decoder);
+      unsubs.push(await onSettingsChanged((s) => p.setMode(s.decoder)));
       applyDevice(await getDevices());
       unsubs.push(await onDevicesChanged(applyDevice));
       unsubs.push(
         await onDeviceDisconnected((id) => {
           if (id !== deviceId) return;
           connected = false;
-          player.reset();
+          p.reset();
         }),
       );
       await resubscribe();
@@ -58,14 +110,27 @@
       if (e.key === "h" || e.key === "H") clean = !clean;
       if (e.key === "f" || e.key === "F" || e.key === "F11") toggleFullscreen();
       if (e.key === "Escape") win.setFullscreen(false);
+      if (e.key === "m" || e.key === "M") prefs.muted = !prefs.muted;
+      if (e.key === "s" || e.key === "S") showStats = !showStats;
     };
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
       unsubs.forEach((u) => u());
-      player.close();
+      p.close();
+      player = null;
     };
   });
+
+  // apply + persist viewer prefs whenever they change
+  $effect(() => {
+    const v = prefs.muted ? 0 : prefs.volume;
+    void setVolume(deviceId, v);
+    player?.setSharpness(prefs.sharpness);
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  });
+
+  const glActive = $derived(prefs.sharpness > 0 && stats !== null);
 
   async function togglePin() {
     pinned = !pinned;
@@ -78,7 +143,8 @@
 </script>
 
 <div class="stage" data-clean={clean} ondblclick={toggleFullscreen} role="presentation">
-  <canvas bind:this={canvas}></canvas>
+  <canvas bind:this={flatCanvas} hidden={glActive}></canvas>
+  <canvas bind:this={glCanvas} hidden={!glActive}></canvas>
 
   {#if error}
     <p class="notice">{error}</p>
@@ -93,15 +159,43 @@
       <div class="min-w-0" data-tauri-drag-region>
         <p class="truncate text-sm font-medium" data-tauri-drag-region>{device?.name ?? deviceId}</p>
         <p class="font-mono text-[10px] text-white/60" data-tauri-drag-region>
-          {stats ? `${stats.width}×${stats.height} · ${stats.fps} fps` : "—"}
+          {stats ? `${stats.width}×${stats.height} · ${stats.fps} fps · ${stats.hardware ? "GPU" : "CPU"}` : "—"}
         </p>
       </div>
       <div class="flex gap-1">
         <button class="icon" aria-pressed={pinned} aria-label="Always on top" title="Always on top" onclick={togglePin}><PinIcon /></button>
         <button class="icon" aria-label="Fullscreen (F)" title="Fullscreen (F)" onclick={toggleFullscreen}><MaximizeIcon /></button>
+        <button class="icon" aria-pressed={showStats} aria-label="Latency stats (S)" title="Latency stats (S)" onclick={() => (showStats = !showStats)}><GaugeIcon /></button>
         <button class="icon" aria-label="Clean mode for OBS (H)" title="Clean mode for OBS — press H to show controls" onclick={() => (clean = true)}><EyeOffIcon /></button>
       </div>
     </header>
+
+    <footer class="bar bottom">
+      <button
+        class="icon"
+        aria-pressed={prefs.muted}
+        aria-label={prefs.muted ? "Unmute (M)" : "Mute (M)"}
+        title={prefs.muted ? "Unmute (M)" : "Mute (M)"}
+        onclick={() => (prefs.muted = !prefs.muted)}
+      >
+        {#if prefs.muted || prefs.volume === 0}<VolumeXIcon />{:else}<Volume2Icon />{/if}
+      </button>
+      <input class="range" type="range" min="0" max="1" step="0.01" bind:value={prefs.volume} aria-label="Volume" />
+      <span class="w-8 font-mono text-[10px] text-white/60">{Math.round((prefs.muted ? 0 : prefs.volume) * 100)}</span>
+      <span class="ml-auto"><SparklesIcon class="size-4 text-white/70" aria-hidden="true" /></span>
+      <input class="range" type="range" min="0" max="1.5" step="0.05" bind:value={prefs.sharpness} aria-label="Sharpness" title="Sharpness (needs WebGL)" />
+      <span class="w-8 font-mono text-[10px] text-white/60">{prefs.sharpness === 0 ? "off" : prefs.sharpness.toFixed(2)}</span>
+    </footer>
+  {/if}
+
+  {#if showStats && stats?.latency && !clean}
+    {@const l = stats.latency}
+    <dl class="stats">
+      <dt>ipc</dt><dd>{l.ipc.avg.toFixed(1)} <span>/ {l.ipc.max.toFixed(0)}</span></dd>
+      <dt>decode</dt><dd>{l.decode.avg.toFixed(1)} <span>/ {l.decode.max.toFixed(0)}</span></dd>
+      <dt>paint</dt><dd>{l.paint.avg.toFixed(1)} <span>/ {l.paint.max.toFixed(0)}</span></dd>
+      <dt>total</dt><dd>{l.total.avg.toFixed(1)} <span>/ {l.total.max.toFixed(0)} ms</span></dd>
+    </dl>
   {/if}
 </div>
 
@@ -123,6 +217,43 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
+  }
+  canvas[hidden] {
+    display: none;
+  }
+  .bottom {
+    inset: auto 0 0 0;
+    justify-content: flex-start;
+    padding: 18px 12px 10px;
+    background: linear-gradient(transparent, rgb(0 0 0 / 0.65));
+    transform: translateY(4px);
+  }
+  .range {
+    width: 96px;
+    accent-color: var(--live);
+  }
+  .stats {
+    position: absolute;
+    top: 56px;
+    right: 12px;
+    display: grid;
+    grid-template-columns: auto auto;
+    gap: 2px 12px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgb(0 0 0 / 0.7);
+    color: #fff;
+    font: 11px/1.4 var(--font-mono, monospace);
+    pointer-events: none;
+  }
+  .stats dt {
+    color: rgb(255 255 255 / 0.6);
+  }
+  .stats dd {
+    text-align: right;
+  }
+  .stats span {
+    color: rgb(255 255 255 / 0.45);
   }
   .notice {
     position: absolute;

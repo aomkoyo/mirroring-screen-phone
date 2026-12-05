@@ -26,6 +26,9 @@ export interface Settings {
   height: number;
   fps: number;
   autoOpenViewer: boolean;
+  /** viewer video decoder: GPU with CPU fallback, GPU only, or CPU only */
+  decoder: "auto" | "gpu" | "cpu";
+  androidBitrateMbps: number;
 }
 
 export type SlotStatus =
@@ -38,6 +41,7 @@ export const saveSettings = (settings: Settings) => invoke<SlotStatus[]>("save_s
 export const newMac = () => invoke<string>("new_mac");
 export const getSlotStatus = () => invoke<SlotStatus[]>("get_slot_status");
 export const getDevices = () => invoke<DeviceInfo[]>("get_devices");
+export const setVolume = (deviceId: string, volume: number) => invoke<void>("set_volume", { deviceId, volume });
 export const openViewer = (deviceId: string) => invoke<void>("open_viewer", { deviceId });
 
 /** Resolves to an unsubscribe function. The backend replays the current GOP first. */
@@ -72,3 +76,6 @@ export const adbConnect = (address: string) => invoke<string>("adb_connect", { a
 
 export const onDeviceError = (cb: (e: { id: string; message: string }) => void) =>
   listen<{ id: string; message: string }>("device-error", (e) => cb(e.payload));
+
+export const onSettingsChanged = (cb: (s: Settings) => void): Promise<UnlistenFn> =>
+  listen<Settings>("settings-changed", (e) => cb(e.payload));

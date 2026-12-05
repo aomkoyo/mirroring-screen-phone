@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tauri::ipc::{Channel, Response};
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 use airplay::{Receiver, SlotStatus};
 use hub::{DeviceInfo, Hub};
@@ -116,7 +116,9 @@ fn get_settings(state: State<'_, AppState>) -> Settings {
 fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<Vec<SlotStatus>, String> {
     let settings = settings.sanitized();
     settings.save(&state.settings_path).map_err(|e| e.to_string())?;
-    *lock(&state.settings) = settings;
+    *lock(&state.settings) = settings.clone();
+    // open viewers pick up the decoder preference without a restart
+    let _ = app.emit("settings-changed", &settings);
     restart_airplay(&app, &state);
     Ok(lock(&state.statuses).clone())
 }
@@ -146,6 +148,19 @@ fn unsubscribe_video(state: State<'_, AppState>, device_id: String, id: u32) {
     state.hub.stream(&device_id).unsubscribe(id);
 }
 
+/// Viewer-side latency summary, logged so it can be read next to the backend numbers.
+/// Viewer volume for one device, 0.0..=1.0 (multiplied with the sender's own volume).
+#[tauri::command]
+fn set_volume(state: State<'_, AppState>, device_id: String, volume: f32) {
+    let v = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 1.0 };
+    state.hub.volume(&device_id).store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn report_latency(device_id: String, summary: String) {
+    log::info!("viewer {device_id}: {summary}");
+}
+
 #[tauri::command]
 async fn android_devices(state: State<'_, AppState>) -> Result<Vec<adb::AndroidDevice>, String> {
     state.adb.devices()
@@ -162,7 +177,7 @@ fn android_start(app: AppHandle, state: State<'_, AppState>, serial: String, mod
     let opts = scrcpy::Options {
         max_size: s.width.max(s.height),
         max_fps: s.fps,
-        bit_rate: 8_000_000,
+        bit_rate: s.android_bitrate_mbps * 1_000_000,
     };
     let session = scrcpy::start(
         state.adb.clone(),
@@ -240,6 +255,15 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // closing a viewer only hides it: AirPlay sends a single keyframe per session,
+            // so a viewer that stops decoding cannot cleanly rejoin a long stream
+            if window.label().starts_with("viewer-") {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                return;
+            }
             // closing the main window quits the app (viewers are secondary)
             if window.label() == "main" {
                 if let tauri::WindowEvent::Destroyed = event {
@@ -259,6 +283,8 @@ pub fn run() {
             get_devices,
             subscribe_video,
             unsubscribe_video,
+            report_latency,
+            set_volume,
             android_devices,
             android_sessions,
             android_start,

@@ -9,7 +9,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use uxplay_sys as ffi;
 
 /// Keep latency bounded: anything beyond this is dropped (oldest first).
-const MAX_BUFFER_MS: u32 = 250;
+const MAX_BUFFER_MS: u32 = 150;
 /// AirPlay sends -144 dB for mute.
 const MUTE_DB: f32 = -100.0;
 
@@ -54,6 +54,8 @@ impl Resampler {
 
 struct Player {
     buf: Arc<Mutex<VecDeque<f32>>>,
+    /// (sum of buffered samples at each push, pushes, window start) for latency logging
+    depth: Mutex<(u64, u64, Option<std::time::Instant>)>,
     gain: Arc<AtomicU32>,
     rate: u32,
     alive: Arc<AtomicBool>,
@@ -61,7 +63,7 @@ struct Player {
 }
 
 impl Player {
-    fn open() -> Result<Self, String> {
+    fn open(user_gain: Arc<AtomicU32>) -> Result<Self, String> {
         let buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
         let gain = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let alive = Arc::new(AtomicBool::new(true));
@@ -71,7 +73,7 @@ impl Player {
         std::thread::Builder::new()
             .name("audio-out".into())
             .spawn(move || {
-                let stream = match build_stream(b, g, a.clone()) {
+                let stream = match build_stream(b, g, user_gain, a.clone()) {
                     Ok((s, rate)) => {
                         let _ = ready_tx.send(Ok(rate));
                         s
@@ -87,7 +89,7 @@ impl Player {
             })
             .map_err(|e| e.to_string())?;
         let rate = ready_rx.recv().map_err(|e| e.to_string())??;
-        Ok(Self { buf, gain, rate, alive, stop: Some(stop_tx) })
+        Ok(Self { buf, depth: Mutex::default(), gain, rate, alive, stop: Some(stop_tx) })
     }
 
     fn push(&self, samples: &[f32]) {
@@ -96,6 +98,17 @@ impl Player {
         b.extend(samples.iter().copied());
         let excess = b.len().saturating_sub(max);
         b.drain(..excess);
+        let buffered = b.len() as u64;
+        drop(b);
+        let mut d = self.depth.lock().unwrap_or_else(|e| e.into_inner());
+        d.0 += buffered;
+        d.1 += 1;
+        let now = std::time::Instant::now();
+        if now.duration_since(*d.2.get_or_insert(now)).as_secs() >= 5 {
+            let ms = d.0 as f64 / d.1 as f64 / 2.0 / self.rate as f64 * 1000.0;
+            log::info!("latency audio buffer: avg {ms:.0} ms");
+            *d = (0, 0, Some(now));
+        }
     }
 }
 
@@ -110,6 +123,7 @@ impl Drop for Player {
 fn build_stream(
     buf: Arc<Mutex<VecDeque<f32>>>,
     gain: Arc<AtomicU32>,
+    user_gain: Arc<AtomicU32>,
     alive: Arc<AtomicBool>,
 ) -> Result<(cpal::Stream, u32), String> {
     let dev = cpal::default_host().default_output_device().ok_or("no audio output device")?;
@@ -120,7 +134,9 @@ fn build_stream(
         .build_output_stream(
             &cfg.config(),
             move |out: &mut [f32], _| {
-                let g = f32::from_bits(gain.load(Ordering::Relaxed));
+                // sender volume (AirPlay slider) times the viewer's volume
+                let g = f32::from_bits(gain.load(Ordering::Relaxed))
+                    * f32::from_bits(user_gain.load(Ordering::Relaxed));
                 let mut b = buf.lock().unwrap_or_else(|e| e.into_inner());
                 for frame in out.chunks_mut(channels) {
                     let (l, r) = match (b.pop_front(), b.pop_front()) {
@@ -158,7 +174,7 @@ unsafe impl Send for AudioSink {}
 
 impl AudioSink {
     /// AirPlay compression types: 2 = ALAC, 4 = AAC-LC, 8 = AAC-ELD.
-    pub fn for_airplay(ct: u8) -> Result<Self, String> {
+    pub fn for_airplay(ct: u8, user_gain: Arc<AtomicU32>) -> Result<Self, String> {
         // SAFETY: create returns an owned decoder or NULL.
         let decoder = unsafe { ffi::audio_decoder_create() };
         if decoder.is_null() {
@@ -170,17 +186,17 @@ impl AudioSink {
             unsafe { ffi::audio_decoder_destroy(decoder) };
             return Err(format!("unsupported codec type {ct}"));
         }
-        Ok(Self { decoder, ct, in_rate: 0, resampler: None, player: Player::open()?, scratch: Vec::new() })
+        Ok(Self { decoder, ct, in_rate: 0, resampler: None, player: Player::open(user_gain)?, scratch: Vec::new() })
     }
 
     /// Interleaved stereo s16le at `rate` Hz (scrcpy `audio_codec=raw`).
-    pub fn for_pcm_s16(rate: u32) -> Result<Self, String> {
+    pub fn for_pcm_s16(rate: u32, user_gain: Arc<AtomicU32>) -> Result<Self, String> {
         Ok(Self {
             decoder: std::ptr::null_mut(),
             ct: 0,
             in_rate: rate,
             resampler: None,
-            player: Player::open()?,
+            player: Player::open(user_gain)?,
             scratch: Vec::new(),
         })
     }

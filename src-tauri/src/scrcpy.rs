@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -185,8 +185,9 @@ fn run(
     let audio_thread = {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let f = stop_flag.clone();
+        let gain = hub.volume(id);
         let t = std::thread::spawn(move || {
-            if let Err(e) = audio_loop(audio, &f) {
+            if let Err(e) = audio_loop(audio, gain, &f) {
                 log::info!("scrcpy audio ended: {e}");
             }
         });
@@ -238,7 +239,7 @@ fn video_loop(video: &mut TcpStream, hub: &Hub, id: &str, stop: &AtomicBool) -> 
     Ok(())
 }
 
-fn audio_loop(mut audio: TcpStream, stop: &AtomicBool) -> Result<(), String> {
+fn audio_loop(mut audio: TcpStream, gain: Arc<AtomicU32>, stop: &AtomicBool) -> Result<(), String> {
     let codec = read_u32(&mut audio)?;
     match codec {
         0 => return Err("device cannot capture audio (Android 11+ needed)".into()),
@@ -246,7 +247,7 @@ fn audio_loop(mut audio: TcpStream, stop: &AtomicBool) -> Result<(), String> {
         CODEC_RAW => {}
         other => return Err(format!("unexpected audio codec 0x{other:08x}")),
     }
-    let mut sink = AudioSink::for_pcm_s16(RAW_AUDIO_RATE)?;
+    let mut sink = AudioSink::for_pcm_s16(RAW_AUDIO_RATE, gain.clone())?;
     let mut hdr = [0u8; 12];
     while !stop.load(Ordering::SeqCst) {
         audio.read_exact(&mut hdr).map_err(io_err)?;
@@ -258,7 +259,7 @@ fn audio_loop(mut audio: TcpStream, stop: &AtomicBool) -> Result<(), String> {
             audio.read_exact(&mut buf).map_err(io_err)?;
             if !config {
                 if !sink.is_alive() {
-                    sink = AudioSink::for_pcm_s16(RAW_AUDIO_RATE)?;
+                    sink = AudioSink::for_pcm_s16(RAW_AUDIO_RATE, gain.clone())?;
                 }
                 sink.push_pcm_s16(&buf);
             }

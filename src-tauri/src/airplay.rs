@@ -200,7 +200,7 @@ unsafe extern "C" fn on_audio(user: *mut c_void, data: *const u8, len: c_int, ct
     let mut a = c.audio.lock().unwrap_or_else(|e| e.into_inner());
     // recreate on codec change, or when the output device vanished (headphones unplugged)
     if a.as_ref().is_none_or(|s| s.codec_type() != ct || !s.is_alive()) {
-        *a = AudioSink::for_airplay(ct)
+        *a = AudioSink::for_airplay(ct, c.hub.volume(&c.device_id))
             .map_err(|e| log::warn!("AirPlay audio ct={ct} unavailable: {e}"))
             .ok();
     }

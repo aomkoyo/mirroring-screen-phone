@@ -1,5 +1,6 @@
 //! Registry of connected devices and their media streams, shared by all sources.
 use std::collections::HashMap;
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -32,11 +33,18 @@ pub struct Hub {
     app: AppHandle,
     devices: Mutex<HashMap<String, DeviceInfo>>,
     streams: Mutex<HashMap<String, Arc<Stream>>>,
+    /// per-device user volume (f32 bits, 0..=1), survives reconnects
+    volumes: Mutex<HashMap<String, Arc<AtomicU32>>>,
 }
 
 impl Hub {
     pub fn new(app: AppHandle) -> Self {
-        Self { app, devices: Mutex::default(), streams: Mutex::default() }
+        Self { app, devices: Mutex::default(), streams: Mutex::default(), volumes: Mutex::default() }
+    }
+
+    pub fn volume(&self, id: &str) -> Arc<AtomicU32> {
+        let mut v = self.volumes.lock().unwrap_or_else(|e| e.into_inner());
+        v.entry(id.to_string()).or_insert_with(|| Arc::new(AtomicU32::new(1.0f32.to_bits()))).clone()
     }
 
     pub fn stream(&self, id: &str) -> Arc<Stream> {

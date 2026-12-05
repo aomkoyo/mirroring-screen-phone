@@ -5,6 +5,7 @@ mod h264;
 mod hub;
 mod scrcpy;
 mod settings;
+mod sps;
 mod stream;
 
 use std::collections::HashMap;

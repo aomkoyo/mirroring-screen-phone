@@ -8,8 +8,10 @@ use std::sync::{mpsc, Arc, Mutex};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use uxplay_sys as ffi;
 
-/// Keep latency bounded: anything beyond this is dropped (oldest first).
-const MAX_BUFFER_MS: u32 = 150;
+/// Keep latency bounded: once the buffer exceeds MAX it is cut back to TARGET
+/// (oldest first). The hysteresis keeps cuts rare, so they are rarely audible.
+const MAX_BUFFER_MS: u32 = 100;
+const TARGET_BUFFER_MS: u32 = 50;
 /// AirPlay sends -144 dB for mute.
 const MUTE_DB: f32 = -100.0;
 
@@ -94,10 +96,14 @@ impl Player {
 
     fn push(&self, samples: &[f32]) {
         let max = (self.rate * 2 * MAX_BUFFER_MS / 1000) as usize;
+        let target = (self.rate * 2 * TARGET_BUFFER_MS / 1000) as usize;
         let mut b = self.buf.lock().unwrap_or_else(|e| e.into_inner());
         b.extend(samples.iter().copied());
-        let excess = b.len().saturating_sub(max);
-        b.drain(..excess);
+        if b.len() > max {
+            // keep stereo frames aligned
+            let excess = (b.len() - target) & !1;
+            b.drain(..excess);
+        }
         let buffered = b.len() as u64;
         drop(b);
         let mut d = self.depth.lock().unwrap_or_else(|e| e.into_inner());

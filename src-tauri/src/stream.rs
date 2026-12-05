@@ -54,6 +54,10 @@ impl Stream {
     /// `ts_ns` is any monotonic nanosecond clock; it is rebased to start at 0.
     pub fn push_video(&self, ts_ns: u64, payload: &[u8]) {
         let key = h264::is_keyframe(payload);
+        // SPS only travels with keyframes; declare "no reordering" so GPU decoders
+        // output each frame immediately (~40 ms -> a few ms on Chromium's D3D11 path)
+        let patched = if key { crate::sps::patch_annexb(payload) } else { None };
+        let payload = patched.as_deref().unwrap_or(payload);
         let sent = unix_us();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let first = *g.first_ts.get_or_insert(ts_ns);

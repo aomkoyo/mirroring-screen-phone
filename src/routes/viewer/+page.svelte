@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { currentMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize } from "@tauri-apps/api/window";
+  import RatioIcon from "@lucide/svelte/icons/ratio";
+  import ExpandIcon from "@lucide/svelte/icons/expand";
+  import { ASPECT_LABEL, ASPECT_MODES, aspectRatio, reshape, snapResize, type AspectMode, type Size } from "$lib/video/aspect";
   import PinIcon from "@lucide/svelte/icons/pin";
   import MaximizeIcon from "@lucide/svelte/icons/maximize";
   import EyeOffIcon from "@lucide/svelte/icons/eye-off";
@@ -38,8 +41,9 @@
     volume: number;
     muted: boolean;
     sharpness: number;
+    aspect: AspectMode;
   }
-  const prefs = $state<Prefs>({ volume: 1, muted: false, sharpness: 0, ...loadPrefs() });
+  const prefs = $state<Prefs>({ volume: 1, muted: false, sharpness: 0, aspect: "free", ...loadPrefs() });
 
   function loadPrefs(): Partial<Prefs> {
     try {
@@ -126,8 +130,30 @@
       if (e.key === "m" || e.key === "M") prefs.muted = !prefs.muted;
       if (e.key === "s" || e.key === "S") showStats = !showStats;
       if (e.key === "r" || e.key === "R") void toggleRecording();
+      if (e.key === "a" || e.key === "A") cycleAspect();
+      if (e.key === "z" || e.key === "Z") void fitToScreen();
     };
     window.addEventListener("keydown", onKey);
+    // aspect lock: after the user stops dragging, snap the other dimension to the ratio
+    let settled: Size | null = null;
+    let snapTimer: ReturnType<typeof setTimeout> | undefined;
+    void win.innerSize().then((s) => (settled = s));
+    void win
+      .onResized(({ payload }) => {
+        clearTimeout(snapTimer);
+        snapTimer = setTimeout(async () => {
+          const prev = settled ?? payload;
+          settled = payload;
+          const r = currentRatio();
+          if (!r || (await win.isFullscreen())) return;
+          const next = snapResize(prev, payload, r);
+          if (next) {
+            settled = next;
+            await win.setSize(new PhysicalSize(next.width, next.height));
+          }
+        }, SNAP_DELAY_MS);
+      })
+      .then((u) => unsubs.push(u));
     return () => {
       window.removeEventListener("keydown", onKey);
       unsubs.forEach((u) => u());
@@ -145,6 +171,50 @@
   });
 
   const glActive = $derived(prefs.sharpness > 0 && stats !== null);
+
+  const SNAP_DELAY_MS = 150;
+  const currentRatio = () =>
+    aspectRatio(prefs.aspect, stats ?? undefined);
+
+  /** Largest client size at the ratio that fits the monitor's work area, centred. */
+  async function fitToScreen() {
+    const mon = await currentMonitor();
+    if (!mon || (await win.isFullscreen())) return;
+    const inner = await win.innerSize();
+    const outer = await win.outerSize();
+    const frame = { width: outer.width - inner.width, height: outer.height - inner.height };
+    const area = mon.workArea ?? { position: mon.position, size: mon.size };
+    const max = { width: area.size.width - frame.width, height: area.size.height - frame.height };
+    // free mode fits the phone's own shape
+    const r = currentRatio() ?? aspectRatio("device", stats ?? undefined) ?? inner.width / inner.height;
+    const next = reshape({ width: max.width * max.height, height: 1 }, r, max);
+    await win.setSize(new PhysicalSize(next.width, next.height));
+    await win.setPosition(
+      new PhysicalPosition(
+        area.position.x + Math.round((area.size.width - next.width - frame.width) / 2),
+        area.position.y + Math.round((area.size.height - next.height - frame.height) / 2),
+      ),
+    );
+  }
+
+  function cycleAspect() {
+    prefs.aspect = ASPECT_MODES[(ASPECT_MODES.indexOf(prefs.aspect) + 1) % ASPECT_MODES.length];
+  }
+
+  // ratio changed (new choice, or the phone rotated in "Fit phone"): reshape the window now
+  let lastRatio: number | null = null;
+  $effect(() => {
+    const r = currentRatio();
+    if (r === null || r === lastRatio) return;
+    lastRatio = r;
+    void (async () => {
+      if (await win.isFullscreen()) return;
+      const mon = await currentMonitor();
+      const max = mon?.workArea?.size ?? mon?.size;
+      const next = reshape(await win.innerSize(), r, max);
+      await win.setSize(new PhysicalSize(next.width, next.height));
+    })();
+  });
 
   async function togglePin() {
     pinned = !pinned;
@@ -227,6 +297,16 @@
         >
           {#if recSince !== null}<SquareIcon />{:else}<CircleIcon />{/if}
         </button>
+        <button
+          class="icon aspect"
+          aria-label={`Aspect ratio: ${ASPECT_LABEL[prefs.aspect]} (A)`}
+          title={`Lock window shape: ${ASPECT_LABEL[prefs.aspect]} — click to change (A)`}
+          aria-pressed={prefs.aspect !== "free"}
+          onclick={cycleAspect}
+        >
+          <RatioIcon /><span>{ASPECT_LABEL[prefs.aspect]}</span>
+        </button>
+        <button class="icon" aria-label="Fit to screen (Z)" title="Fit to screen (Z)" onclick={fitToScreen}><ExpandIcon /></button>
         <button class="icon" aria-pressed={pinned} aria-label="Always on top" title="Always on top" onclick={togglePin}><PinIcon /></button>
         <button class="icon" aria-label="Fullscreen (F)" title="Fullscreen (F)" onclick={toggleFullscreen}><MaximizeIcon /></button>
         <button class="icon" aria-pressed={showStats} aria-label="Latency stats (S)" title="Latency stats (S)" onclick={() => (showStats = !showStats)}><GaugeIcon /></button>
@@ -381,6 +461,14 @@
   }
   .icon.rec[data-on="true"] :global(svg) {
     fill: currentColor;
+  }
+  .icon.aspect {
+    display: flex;
+    gap: 4px;
+    width: auto;
+    padding: 0 8px;
+    font: 11px/1 var(--font-mono, monospace);
+    white-space: nowrap;
   }
   .icon:disabled {
     opacity: 0.4;

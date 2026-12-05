@@ -3,7 +3,7 @@
 A desktop app that shows your phone's screen on your computer.
 
 - **iPhone / iPad**: built-in AirPlay Screen Mirroring. You can run several receivers at once, one device each.
-- **Android**: Miracast (Windows) and scrcpy over USB or Wi-Fi (all OSes). *Planned. See the roadmap.*
+- **Android**: scrcpy over USB or Wi-Fi debugging (adb and scrcpy-server are bundled). Miracast on Windows is planned.
 - Each device opens in its own viewer window. Clean mode hides the controls, so OBS can capture the window.
 
 It is built with [Tauri v2](https://v2.tauri.app/) (Rust + Svelte 5 + Tailwind + shadcn-svelte). It is a fork of [obs-airplay-receiver](https://github.com/aomkoyo/obs-airplay-receiver), the original OBS plugin, and its git history is kept.
@@ -14,9 +14,10 @@ It is built with [Tauri v2](https://v2.tauri.app/) (Rust + Svelte 5 + Tailwind +
 | --- | --- | --- | --- |
 | AirPlay mirroring (video + audio) | ✅ | planned | planned |
 | Multiple AirPlay receivers | ✅ | planned | planned |
-| Android via scrcpy | planned | planned | planned |
+| Android via scrcpy (video + audio) | ✅ (not yet tested on a device) | planned | planned |
 | Android via Miracast | planned | n/a (macOS has no Wi-Fi Direct API) | n/a |
-| Recording | planned | planned | planned |
+| Recording (.mkv) | ✅ | planned | planned |
+| GPU / CPU decoding, sharpening, per-device volume | ✅ | planned | planned |
 
 ## Using it
 
@@ -26,7 +27,18 @@ It is built with [Tauri v2](https://v2.tauri.app/) (Rust + Svelte 5 + Tailwind +
    - pin it always-on-top
    - make it fullscreen (`F` or double-click)
    - turn on **clean mode** (`H`), which hides the controls
-4. **OBS**: add a *Window Capture* source and pick the window titled `Mirror - <device>`. Set **Capture Method** to *Windows 10 (1903 and up)*. The BitBlt method captures WebView windows as black. A minimized window is not captured.
+4. **Viewer keys**: `R` record, `M` mute, `S` latency stats, `H` clean mode, `F` fullscreen. The bottom bar has volume and sharpness sliders.
+5. **Recording** saves to `Videos/Mirroring Screen Phone/<device> <date>.mkv`. Video is copied without re-encoding, and audio is 48 kHz PCM. To get MP4, run `ffmpeg -i in.mkv -c:v copy -c:a aac out.mp4`. AirPlay sends a keyframe only when mirroring starts, so seeking inside an AirPlay recording can show smeared frames until playback reaches the next keyframe.
+6. **OBS**: add a *Window Capture* source and pick the window titled `Mirror - <device>`. Set **Capture Method** to *Windows 10 (1903 and up)*. The BitBlt method captures WebView windows as black. A minimized window is not captured.
+
+### Android
+
+1. On the phone, open Settings → About phone and tap **Build number** 7 times. Then open Developer options and turn on **USB debugging**.
+2. Plug the phone in and accept the "Allow USB debugging" prompt. The phone appears under **Android**. Click **Mirror**.
+3. For Wi-Fi: on Android 11+ use Wireless debugging. On older phones, connect once over USB, run `adb tcpip 5555`, unplug, and enter `<phone IP>:5555` in the app.
+4. Audio needs Android 11 or later. Older phones mirror video only.
+
+Settings → *Video decoding* chooses **Auto** (GPU, falling back to CPU), **GPU** or **CPU** (for PCs without a usable GPU). *Android bitrate* sets the scrcpy encoder bitrate.
 
 ### Requirements (Windows)
 
@@ -40,9 +52,9 @@ You need Rust (stable), Node 22 with pnpm, VS Build Tools 2022 (C++ workload) an
 
 ```bash
 pnpm install
-bash scripts/fetch-deps.sh   # FFmpeg 7.1 LGPL SDK -> src-tauri/deps/ffmpeg
+bash scripts/fetch-deps.sh   # FFmpeg 7.1 LGPL SDK, adb, scrcpy-server -> src-tauri/deps
 pnpm tauri dev               # run
-pnpm tauri build             # NSIS installer
+pnpm tauri build             # NSIS installer (also built by CI: .github/workflows/build.yml)
 ```
 
 Tests: `pnpm test` (frontend) and `cargo test` in `src-tauri/` (Rust, including a link test of the native libs).
@@ -63,4 +75,4 @@ GPL-3.0-or-later, because the app links UxPlay (GPL-3.0). Bundled FFmpeg is LGPL
 
 ## Credits
 
-[UxPlay](https://github.com/FDH2/UxPlay) · [mika314/obs-airplay](https://github.com/mika314/obs-airplay) · [FFmpeg](https://ffmpeg.org/) · [libplist](https://github.com/libimobiledevice/libplist) · [OpenSSL](https://www.openssl.org/) · [Tauri](https://tauri.app/) · [shadcn-svelte](https://shadcn-svelte.com/)
+[UxPlay](https://github.com/FDH2/UxPlay) · [scrcpy](https://github.com/Genymobile/scrcpy) (server, Apache-2.0) · Android platform-tools (adb) · [mika314/obs-airplay](https://github.com/mika314/obs-airplay) · [FFmpeg](https://ffmpeg.org/) · [libplist](https://github.com/libimobiledevice/libplist) · [OpenSSL](https://www.openssl.org/) · [Tauri](https://tauri.app/) · [shadcn-svelte](https://shadcn-svelte.com/)

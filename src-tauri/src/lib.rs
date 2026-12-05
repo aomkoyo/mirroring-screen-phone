@@ -142,8 +142,9 @@ fn get_devices(state: State<'_, AppState>) -> Vec<DeviceInfo> {
 }
 
 #[tauri::command]
-fn subscribe_video(state: State<'_, AppState>, device_id: String, on_packet: Channel<Response>) -> u32 {
-    state.hub.stream(&device_id).subscribe(on_packet)
+fn subscribe_video(state: State<'_, AppState>, device_id: String, on_packet: Channel<Response>) -> serde_json::Value {
+    let (id, complete) = state.hub.stream(&device_id).subscribe(on_packet);
+    serde_json::json!({ "id": id, "complete": complete })
 }
 
 #[tauri::command]

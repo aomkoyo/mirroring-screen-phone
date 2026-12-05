@@ -64,6 +64,8 @@
   // clean mode hides every overlay so OBS Window Capture gets only the phone image
   let clean = $state(false);
   let error = $state("");
+  // joined mid-stream after the frame cache overflowed: picture is corrupt until a new keyframe
+  let stale = $state(false);
   // recording: start time (ms) while active
   let recSince = $state<number | null>(null);
   let recNow = $state(0);
@@ -87,7 +89,9 @@
     // decoder died: start over from the backend's cached GOP (AirPlay rarely sends keyframes)
     const resubscribe = async () => {
       unsubVideo();
-      unsubVideo = await subscribeVideo(deviceId, (buf) => player?.push(buf));
+      const sub = await subscribeVideo(deviceId, (buf) => player?.push(buf));
+      unsubVideo = sub.unsubscribe;
+      stale = !sub.complete;
     };
     const p = new H264Player(
       { flat: flatCanvas, gl: glCanvas },
@@ -102,7 +106,7 @@
         const s = stats;
         if (!s?.latency || performance.now() - lastLog < LATENCY_LOG_MS) return;
         lastLog = performance.now();
-        void invoke("report_latency", { deviceId, summary: `${formatReport(s.latency)} | ${s.hardware ? "gpu" : "cpu"} decode` });
+        void invoke("report_latency", { deviceId, summary: `${formatReport(s.latency)} | in ${s.pps} pkt/s, out ${s.fps} fps | ${s.hardware ? "gpu" : "cpu"} decode` });
       });
     });
     (async () => {
@@ -117,6 +121,7 @@
         await onDeviceDisconnected((id) => {
           if (id !== deviceId) return;
           connected = false;
+          stale = false; // the next session starts with a fresh keyframe
           p.reset();
         }),
       );
@@ -268,6 +273,10 @@
 <div class="stage" data-clean={clean} ondblclick={toggleFullscreen} role="presentation">
   <canvas bind:this={flatCanvas} hidden={glActive}></canvas>
   <canvas bind:this={glCanvas} hidden={!glActive}></canvas>
+
+  {#if stale && !clean}
+    <p class="stale" role="status">Picture may look broken: stop and restart Screen Mirroring on the phone to refresh it.</p>
+  {/if}
 
   {#if error}
     <p class="notice">{error}</p>
@@ -474,6 +483,19 @@
     opacity: 0.4;
   }
   /* stays visible while recording (unlike the hover toolbar) so it is never forgotten */
+  .stale {
+    position: absolute;
+    bottom: 56px;
+    left: 50%;
+    translate: -50% 0;
+    max-width: calc(100% - 24px);
+    padding: 6px 12px;
+    border-radius: 8px;
+    background: rgb(0 0 0 / 0.75);
+    color: #fff;
+    font-size: 12px;
+    text-align: center;
+  }
   .rec-badge {
     position: absolute;
     top: 10px;

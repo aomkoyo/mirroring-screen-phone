@@ -43,6 +43,8 @@ struct Inner {
     gop_bytes: usize,
     /// warned about overflow since the last keyframe
     gop_warned: bool,
+    /// the cache lost frames since the keyframe: a late viewer cannot decode cleanly
+    gop_broken: bool,
     first_ts: Option<u64>,
     /// debug: raw Annex-B dump when MIRROR_DUMP_H264 names a file
     dump: Option<std::fs::File>,
@@ -83,6 +85,7 @@ impl Stream {
             g.gop.clear();
             g.gop_bytes = 0;
             g.gop_warned = false;
+            g.gop_broken = false;
         }
         if !g.gop.is_empty() {
             if g.gop_bytes + pkt.len() > MAX_GOP_BYTES {
@@ -94,6 +97,7 @@ impl Stream {
                     );
                 }
                 g.gop.truncate(1);
+                g.gop_broken = true;
                 g.gop_bytes = g.gop[0].len();
             } else {
                 g.gop_bytes += pkt.len();
@@ -118,14 +122,16 @@ impl Stream {
     }
 
     /// Replays the cached GOP so the new viewer decodes up to "now" before going live.
-    pub fn subscribe(&self, ch: Channel<Response>) -> u32 {
+    /// Returns (subscriber id, replay complete); an incomplete replay decodes with artifacts
+    /// until the sender's next keyframe (AirPlay: next mirroring session).
+    pub fn subscribe(&self, ch: Channel<Response>) -> (u32, bool) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.next_id += 1;
         let id = g.next_id;
         if g.gop.iter().all(|p| ch.send(Response::new(p.clone())).is_ok()) {
             g.subscribers.push((id, ch));
         }
-        id
+        (id, !g.gop_broken)
     }
 
     pub fn unsubscribe(&self, id: u32) {
@@ -169,6 +175,7 @@ impl Stream {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.gop.clear();
         g.gop_bytes = 0;
+        g.gop_broken = false;
         g.first_ts = None;
     }
 }

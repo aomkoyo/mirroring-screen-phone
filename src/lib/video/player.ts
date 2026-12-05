@@ -126,6 +126,7 @@ export class H264Player {
   }
 
   private paint(frame: VideoFrame): void {
+    this.errors = 0; // fall back to CPU only after consecutive failures, not one bad replay
     this.meter.decoded(frame.timestamp);
     // hidden viewer: keep decoding (references must stay intact) but skip the draw
     if (!document.hidden) {

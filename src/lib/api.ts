@@ -45,13 +45,21 @@ export const setVolume = (deviceId: string, volume: number) => invoke<void>("set
 export const openViewer = (deviceId: string) => invoke<void>("open_viewer", { deviceId });
 
 /** Resolves to an unsubscribe function. The backend replays the current GOP first. */
-export async function subscribeVideo(deviceId: string, onPacket: (buf: ArrayBuffer) => void): Promise<() => void> {
+/** `complete` is false when the backend's frame cache overflowed: the picture will be
+ *  corrupt until the phone sends a new keyframe (for AirPlay: restart mirroring). */
+export async function subscribeVideo(
+  deviceId: string,
+  onPacket: (buf: ArrayBuffer) => void,
+): Promise<{ unsubscribe: () => void; complete: boolean }> {
   const ch = new Channel<ArrayBuffer>();
   ch.onmessage = onPacket;
-  const id = await invoke<number>("subscribe_video", { deviceId, onPacket: ch });
-  return () => {
-    ch.onmessage = () => {};
-    void invoke("unsubscribe_video", { deviceId, id });
+  const { id, complete } = await invoke<{ id: number; complete: boolean }>("subscribe_video", { deviceId, onPacket: ch });
+  return {
+    complete,
+    unsubscribe: () => {
+      ch.onmessage = () => {};
+      void invoke("unsubscribe_video", { deviceId, id });
+    },
   };
 }
 

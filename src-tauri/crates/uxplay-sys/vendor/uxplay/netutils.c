@@ -92,6 +92,16 @@ netutils_get_address(void *sockaddr, int *length, unsigned int *zone_id, unsigne
     return NULL;
 }
 
+void
+netutils_no_inherit(int fd)
+{
+#ifdef _WIN32
+    SetHandleInformation((HANDLE)(intptr_t)fd, HANDLE_FLAG_INHERIT, 0);
+#else
+    (void)fd;
+#endif
+}
+
 int
 netutils_init_socket(unsigned short *port, int use_ipv6, int use_udp)
 {
@@ -114,7 +124,16 @@ netutils_init_socket(unsigned short *port, int use_ipv6, int use_udp)
         goto cleanup;
     }
 
+#ifdef _WIN32
+    /* mirroring-screen-phone: on Windows SO_REUSEADDR lets another app (e.g. an OBS
+     * AirPlay plugin) bind the same port and steal connections. Claim it exclusively so
+     * a conflict fails loudly, and keep the socket out of child processes (adb server),
+     * which would otherwise hold a dead listener after we exit. */
+    netutils_no_inherit(server_fd);
+    int ret = setsockopt(server_fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, &reuseaddr, sizeof (reuseaddr));
+#else
     int ret = setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &reuseaddr, sizeof (reuseaddr));
+#endif
     if (ret == -1) {
         goto cleanup;
     }

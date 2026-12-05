@@ -249,6 +249,7 @@ raop_rtp_mirror_thread(void *arg)
             logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "raop_rtp_mirror accepting client");
             saddrlen = sizeof(saddr);
             stream_fd = accept(raop_rtp_mirror->mirror_data_sock, (struct sockaddr *)&saddr, &saddrlen);
+            if (stream_fd != -1) netutils_no_inherit(stream_fd); /* mirroring-screen-phone */
             if (stream_fd == -1) {
                 int sock_err = SOCKET_GET_ERROR();
                 logger_log(raop_rtp_mirror->logger, LOGGER_ERR,

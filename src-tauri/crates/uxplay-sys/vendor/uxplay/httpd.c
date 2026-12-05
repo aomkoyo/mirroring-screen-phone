@@ -293,6 +293,7 @@ httpd_accept_connection(httpd_t *httpd, int server_fd, int is_ipv6)
 
     remote_saddrlen = sizeof(remote_saddr);
     fd = accept(server_fd, (struct sockaddr *)&remote_saddr, &remote_saddrlen);
+    if (fd != -1) netutils_no_inherit(fd); /* mirroring-screen-phone */
     if (fd == -1) {
         /* FIXME: Error happened */
         int sock_err = SOCKET_GET_ERROR();

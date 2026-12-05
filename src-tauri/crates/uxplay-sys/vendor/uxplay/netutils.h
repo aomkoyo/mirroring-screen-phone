@@ -18,6 +18,7 @@
 int netutils_init();
 void netutils_cleanup();
 
+void netutils_no_inherit(int fd);
 int netutils_init_socket(unsigned short *port, int use_ipv6, int use_udp);
 unsigned char *netutils_get_address(void *sockaddr, int *length, unsigned int *zone_id, unsigned short *port);
 int netutils_parse_address(int family, const char *src, void *dst, int dstlen);

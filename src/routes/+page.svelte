@@ -5,6 +5,7 @@
   import { Input } from "$lib/components/ui/input/index.js";
   import { Switch } from "$lib/components/ui/switch/index.js";
   import { Toaster } from "$lib/components/ui/sonner/index.js";
+  import AndroidPanel from "$lib/components/AndroidPanel.svelte";
   import PlusIcon from "@lucide/svelte/icons/plus";
   import XIcon from "@lucide/svelte/icons/x";
   import MonitorUpIcon from "@lucide/svelte/icons/monitor-up";
@@ -144,9 +145,11 @@
           </Button>
         {/if}
 
+        <AndroidPanel {devices} />
+
         <div class="mt-6 px-2">
           <h2 class="text-[13px] font-medium">Stream quality</h2>
-          <p class="mt-0.5 text-xs text-muted-foreground">Requested from Apple devices; they may send less.</p>
+          <p class="mt-0.5 text-xs text-muted-foreground">Max size requested from phones; they may send less.</p>
           <div class="mt-3 flex gap-1 rounded-lg bg-muted p-1" role="radiogroup" aria-label="Resolution">
             {#each PRESETS as p}
               {@const on = draft.width === p.w && draft.height === p.h}
@@ -232,38 +235,6 @@
 </div>
 
 <style>
-  /* status dot: colour is the signal, only "live" moves (slow, rare) */
-  .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 999px;
-    flex: none;
-    background: var(--muted-foreground);
-    opacity: 0.5;
-  }
-  .slot[data-tone="ready"] .dot {
-    background: oklch(0.72 0.17 150);
-    opacity: 1;
-  }
-  .slot[data-tone="error"] .dot {
-    background: var(--destructive);
-    opacity: 1;
-  }
-  .slot[data-tone="live"] .dot {
-    background: var(--live);
-    opacity: 1;
-    box-shadow: 0 0 0 0 color-mix(in oklch, var(--live) 60%, transparent);
-    animation: pulse 2s var(--ease-out) infinite;
-  }
-  .slot[data-tone="live"] {
-    border-color: color-mix(in oklch, var(--live) 35%, var(--border));
-  }
-  @keyframes pulse {
-    to {
-      box-shadow: 0 0 0 6px transparent;
-    }
-  }
-
   .seg {
     color: var(--muted-foreground);
     transition:
@@ -305,9 +276,6 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .slot[data-tone="live"] .dot {
-      animation: none;
-    }
     .tile {
       transition: opacity 200ms ease;
       @starting-style {

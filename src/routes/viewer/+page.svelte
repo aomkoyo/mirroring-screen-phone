@@ -33,8 +33,14 @@
       error = "This system's WebView has no WebCodecs video decoder.";
       return;
     }
-    const player = new H264Player(canvas, (s) => (stats = s));
-    const unsubs: Array<() => void> = [];
+    let unsubVideo = () => {};
+    // decoder died: start over from the backend's cached GOP (AirPlay rarely sends keyframes)
+    const resubscribe = async () => {
+      unsubVideo();
+      unsubVideo = await subscribeVideo(deviceId, (buf) => player.push(buf));
+    };
+    const player = new H264Player(canvas, (s) => (stats = s), () => void resubscribe());
+    const unsubs: Array<() => void> = [() => unsubVideo()];
     (async () => {
       applyDevice(await getDevices());
       unsubs.push(await onDevicesChanged(applyDevice));
@@ -45,7 +51,7 @@
           player.reset();
         }),
       );
-      await subscribeVideo(deviceId, (buf) => player.push(buf));
+      await resubscribe();
     })();
 
     const onKey = (e: KeyboardEvent) => {

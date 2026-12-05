@@ -81,6 +81,11 @@ impl Hub {
         }
     }
 
+    /// Surface a per-device failure (e.g. scrcpy could not start) to the UI.
+    pub fn error(&self, id: &str, message: &str) {
+        let _ = self.app.emit("device-error", serde_json::json!({ "id": id, "message": message }));
+    }
+
     fn notify(&self) {
         let _ = self.app.emit("devices-changed", self.devices());
     }

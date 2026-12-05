@@ -40,10 +40,15 @@ export const getSlotStatus = () => invoke<SlotStatus[]>("get_slot_status");
 export const getDevices = () => invoke<DeviceInfo[]>("get_devices");
 export const openViewer = (deviceId: string) => invoke<void>("open_viewer", { deviceId });
 
-export function subscribeVideo(deviceId: string, onPacket: (buf: ArrayBuffer) => void): Promise<void> {
+/** Resolves to an unsubscribe function. The backend replays the current GOP first. */
+export async function subscribeVideo(deviceId: string, onPacket: (buf: ArrayBuffer) => void): Promise<() => void> {
   const ch = new Channel<ArrayBuffer>();
   ch.onmessage = onPacket;
-  return invoke("subscribe_video", { deviceId, onPacket: ch });
+  const id = await invoke<number>("subscribe_video", { deviceId, onPacket: ch });
+  return () => {
+    ch.onmessage = () => {};
+    void invoke("unsubscribe_video", { deviceId, id });
+  };
 }
 
 export const onDevicesChanged = (cb: (d: DeviceInfo[]) => void): Promise<UnlistenFn> =>
@@ -51,3 +56,19 @@ export const onDevicesChanged = (cb: (d: DeviceInfo[]) => void): Promise<Unliste
 
 export const onDeviceDisconnected = (cb: (id: string) => void): Promise<UnlistenFn> =>
   listen<string>("device-disconnected", (e) => cb(e.payload));
+
+export interface AndroidDevice {
+  serial: string;
+  /** "device" | "unauthorized" | "offline" | ... */
+  state: string;
+  model: string;
+}
+
+export const androidDevices = () => invoke<AndroidDevice[]>("android_devices");
+export const androidSessions = () => invoke<string[]>("android_sessions");
+export const androidStart = (serial: string, model: string) => invoke<void>("android_start", { serial, model });
+export const androidStop = (serial: string) => invoke<void>("android_stop", { serial });
+export const adbConnect = (address: string) => invoke<string>("adb_connect", { address });
+
+export const onDeviceError = (cb: (e: { id: string; message: string }) => void) =>
+  listen<{ id: string; message: string }>("device-error", (e) => cb(e.payload));

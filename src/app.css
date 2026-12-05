@@ -89,3 +89,42 @@
     @apply bg-background text-foreground antialiased;
   }
 }
+
+/* receiver / phone status rows (shared by main page panels) */
+/* status dot: colour is the signal, only "live" moves (slow, rare) */
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--muted-foreground);
+  opacity: 0.5;
+}
+.slot[data-tone="ready"] .dot {
+  background: oklch(0.72 0.17 150);
+  opacity: 1;
+}
+.slot[data-tone="error"] .dot {
+  background: var(--destructive);
+  opacity: 1;
+}
+.slot[data-tone="live"] .dot {
+  background: var(--live);
+  opacity: 1;
+  box-shadow: 0 0 0 0 color-mix(in oklch, var(--live) 60%, transparent);
+  animation: pulse 2s var(--ease-out) infinite;
+}
+.slot[data-tone="live"] {
+  border-color: color-mix(in oklch, var(--live) 35%, var(--border));
+}
+@keyframes pulse {
+  to {
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slot[data-tone="live"] .dot {
+    animation: none;
+  }
+}

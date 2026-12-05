@@ -1,10 +1,13 @@
+mod adb;
 mod airplay;
 mod audio;
 mod h264;
 mod hub;
+mod scrcpy;
 mod settings;
 mod stream;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -22,6 +25,10 @@ struct AppState {
     statuses: Mutex<Vec<SlotStatus>>,
     settings_path: PathBuf,
     data_dir: PathBuf,
+    adb: adb::Adb,
+    scrcpy_server: PathBuf,
+    /// running Android sessions keyed by adb serial
+    android: Mutex<HashMap<String, scrcpy::Session>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -42,14 +49,7 @@ fn restart_airplay(app: &AppHandle, state: &AppState) {
             continue;
         }
         let keyfile = state.data_dir.join(format!("airplay-{i}.pem"));
-        let app2 = app.clone();
-        let auto_open = settings.auto_open_viewer;
-        let on_start: airplay::OnVideoStart = Arc::new(move |id: &str| {
-            if auto_open {
-                let (app, id) = (app2.clone(), id.to_string());
-                std::thread::spawn(move || open_viewer_window(&app, &id));
-            }
-        });
+        let on_start = on_video_start(app, settings.auto_open_viewer);
         match airplay::start(i, slot, &settings, &keyfile, state.hub.clone(), on_start) {
             Ok(r) => {
                 statuses.push(SlotStatus::Running { port: r.port });
@@ -63,6 +63,16 @@ fn restart_airplay(app: &AppHandle, state: &AppState) {
         }
     }
     *lock(&state.statuses) = statuses;
+}
+
+fn on_video_start(app: &AppHandle, auto_open: bool) -> airplay::OnVideoStart {
+    let app = app.clone();
+    Arc::new(move |id: &str| {
+        if auto_open {
+            let (app, id) = (app.clone(), id.to_string());
+            std::thread::spawn(move || open_viewer_window(&app, &id));
+        }
+    })
 }
 
 fn viewer_label(device_id: &str) -> String {
@@ -127,8 +137,64 @@ fn get_devices(state: State<'_, AppState>) -> Vec<DeviceInfo> {
 }
 
 #[tauri::command]
-fn subscribe_video(state: State<'_, AppState>, device_id: String, on_packet: Channel<Response>) {
-    state.hub.stream(&device_id).subscribe(on_packet);
+fn subscribe_video(state: State<'_, AppState>, device_id: String, on_packet: Channel<Response>) -> u32 {
+    state.hub.stream(&device_id).subscribe(on_packet)
+}
+
+#[tauri::command]
+fn unsubscribe_video(state: State<'_, AppState>, device_id: String, id: u32) {
+    state.hub.stream(&device_id).unsubscribe(id);
+}
+
+#[tauri::command]
+async fn android_devices(state: State<'_, AppState>) -> Result<Vec<adb::AndroidDevice>, String> {
+    state.adb.devices()
+}
+
+#[tauri::command]
+fn android_sessions(state: State<'_, AppState>) -> Vec<String> {
+    lock(&state.android).keys().cloned().collect()
+}
+
+#[tauri::command]
+fn android_start(app: AppHandle, state: State<'_, AppState>, serial: String, model: String) {
+    let s = lock(&state.settings).clone();
+    let opts = scrcpy::Options {
+        max_size: s.width.max(s.height),
+        max_fps: s.fps,
+        bit_rate: 8_000_000,
+    };
+    let session = scrcpy::start(
+        state.adb.clone(),
+        state.scrcpy_server.clone(),
+        serial.clone(),
+        model,
+        opts,
+        state.hub.clone(),
+        on_video_start(&app, s.auto_open_viewer),
+    );
+    // replacing an old session drops (stops) it
+    lock(&state.android).insert(serial, session);
+}
+
+#[tauri::command]
+fn android_stop(state: State<'_, AppState>, serial: String) {
+    lock(&state.android).remove(&serial);
+}
+
+/// `adb connect host:port` for wireless debugging.
+#[tauri::command]
+async fn adb_connect(state: State<'_, AppState>, address: String) -> Result<String, String> {
+    let ok = address.chars().all(|c| c.is_ascii_alphanumeric() || ".:-[]".contains(c));
+    if address.is_empty() || !ok {
+        return Err("Enter an address like 192.168.1.20:5555".into());
+    }
+    let out = state.adb.run_ok(&["connect", &address])?;
+    if out.contains("connected") && !out.contains("cannot") && !out.contains("failed") {
+        Ok(out)
+    } else {
+        Err(out)
+    }
 }
 
 #[tauri::command]
@@ -151,6 +217,7 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let settings_path = config_dir.join("settings.json");
+            let resource_dir = app.path().resource_dir().ok();
             let settings = Settings::load(&settings_path);
             // persist generated MACs right away so slot identity is stable
             if let Err(e) = settings.save(&settings_path) {
@@ -163,6 +230,9 @@ pub fn run() {
                 statuses: Mutex::default(),
                 settings_path,
                 data_dir,
+                adb: adb::Adb::locate(resource_dir.as_deref()),
+                scrcpy_server: resource_dir.unwrap_or_default().join("scrcpy-server"),
+                android: Mutex::default(),
             };
             app.manage(state);
             let handle = app.handle().clone();
@@ -174,7 +244,9 @@ pub fn run() {
             if window.label() == "main" {
                 if let tauri::WindowEvent::Destroyed = event {
                     let app = window.app_handle();
-                    lock(&app.state::<AppState>().receivers).clear();
+                    let state = app.state::<AppState>();
+                    lock(&state.receivers).clear();
+                    lock(&state.android).clear();
                     app.exit(0);
                 }
             }
@@ -186,6 +258,12 @@ pub fn run() {
             get_slot_status,
             get_devices,
             subscribe_video,
+            unsubscribe_video,
+            android_devices,
+            android_sessions,
+            android_start,
+            android_stop,
+            adb_connect,
             open_viewer
         ])
         .run(tauri::generate_context!())

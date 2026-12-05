@@ -39,7 +39,11 @@
     "resources": {
       "deps/ffmpeg/bin/avcodec-61.dll": "./",
       "deps/ffmpeg/bin/avutil-59.dll": "./",
-      "deps/ffmpeg/bin/swresample-5.dll": "./"
+      "deps/ffmpeg/bin/swresample-5.dll": "./",
+      "deps/platform-tools/adb.exe": "adb/adb.exe",
+      "deps/platform-tools/AdbWinApi.dll": "adb/AdbWinApi.dll",
+      "deps/platform-tools/AdbWinUsbApi.dll": "adb/AdbWinUsbApi.dll",
+      "deps/scrcpy-server": "scrcpy-server"
     },
     "license": "GPL-3.0-or-later"
   }

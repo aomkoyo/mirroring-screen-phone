@@ -30,13 +30,15 @@ struct SlotCtx {
     receiver: String,
     stream: Arc<Stream>,
     client_name: Mutex<(String, String)>,
+    size: Mutex<(u32, u32)>,
     video_started: AtomicBool,
     audio: Mutex<Option<AudioSink>>,
     on_video_start: OnVideoStart,
 }
 
 impl SlotCtx {
-    fn device_info(&self, w: u32, h: u32) -> DeviceInfo {
+    fn device_info(&self) -> DeviceInfo {
+        let (w, h) = *self.size.lock().unwrap_or_else(|e| e.into_inner());
         let (name, model) = self.client_name.lock().unwrap_or_else(|e| e.into_inner()).clone();
         DeviceInfo {
             id: self.device_id.clone(),
@@ -101,6 +103,7 @@ pub fn start(
         device_id,
         receiver: slot.name.clone(),
         client_name: Mutex::default(),
+        size: Mutex::default(),
         video_started: AtomicBool::new(false),
         audio: Mutex::new(None),
         on_video_start,
@@ -180,7 +183,7 @@ unsafe extern "C" fn on_video(user: *mut c_void, data: *const u8, len: c_int, h2
     let buf = unsafe { std::slice::from_raw_parts(data, len as usize) };
     if !c.video_started.swap(true, Ordering::SeqCst) {
         c.stream.reset();
-        let is_new = c.hub.upsert(c.device_info(0, 0));
+        let is_new = c.hub.upsert(c.device_info());
         if is_new {
             (c.on_video_start)(&c.device_id);
         }
@@ -195,7 +198,8 @@ unsafe extern "C" fn on_audio(user: *mut c_void, data: *const u8, len: c_int, ct
     }
     let buf = unsafe { std::slice::from_raw_parts(data, len as usize) };
     let mut a = c.audio.lock().unwrap_or_else(|e| e.into_inner());
-    if a.as_ref().is_none_or(|s| s.codec_type() != ct) {
+    // recreate on codec change, or when the output device vanished (headphones unplugged)
+    if a.as_ref().is_none_or(|s| s.codec_type() != ct || !s.is_alive()) {
         *a = AudioSink::for_airplay(ct)
             .map_err(|e| log::warn!("AirPlay audio ct={ct} unavailable: {e}"))
             .ok();
@@ -222,6 +226,8 @@ unsafe extern "C" fn on_event(user: *mut c_void, kind: c_int, arg: c_int) {
 unsafe extern "C" fn on_size(user: *mut c_void, w: c_int, h: c_int) {
     let c = unsafe { ctx(user) };
     let (w, h) = (w.max(0) as u32, h.max(0) as u32);
+    // size is often reported before the first video packet creates the device
+    *c.size.lock().unwrap_or_else(|e| e.into_inner()) = (w, h);
     c.hub.update(&c.device_id, |d| {
         d.width = w;
         d.height = h;

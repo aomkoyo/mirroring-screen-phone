@@ -19,11 +19,22 @@ pub fn encode_packet(ts_us: u64, key: bool, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// AirPlay sends one IDR per session, so a late viewer needs the keyframe *and*
+/// every delta since; anything less leaves the decoder with missing references.
+/// shortcut: past this cap late joiners get a corrupt picture until the next IDR.
+const MAX_GOP_BYTES: usize = 64 * 1024 * 1024;
+
 #[derive(Default)]
 struct Inner {
-    subscribers: Vec<Channel<Response>>,
-    last_keyframe: Option<Vec<u8>>,
+    subscribers: Vec<(u32, Channel<Response>)>,
+    next_id: u32,
+    /// keyframe followed by all later packets (already encoded for the wire)
+    gop: Vec<Vec<u8>>,
+    gop_bytes: usize,
     first_ts: Option<u64>,
+    stats: (u32, u32, Option<std::time::Instant>),
+    /// debug: raw Annex-B dump when MIRROR_DUMP_H264 names a file
+    dump: Option<std::fs::File>,
 }
 
 #[derive(Default)]
@@ -39,27 +50,61 @@ impl Stream {
         let first = *g.first_ts.get_or_insert(ts_ns);
         let pkt = encode_packet(ts_ns.saturating_sub(first) / 1000, key, payload);
         if key {
-            g.last_keyframe = Some(pkt.clone());
+            g.gop.clear();
+            g.gop_bytes = 0;
         }
-        // a failed send means the viewer window closed: drop that subscriber
-        g.subscribers.retain(|c| c.send(Response::new(pkt.clone())).is_ok());
-    }
-
-    /// New viewers start from the cached keyframe so they never wait for the next IDR.
-    pub fn subscribe(&self, ch: Channel<Response>) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(k) = &g.last_keyframe {
-            if ch.send(Response::new(k.clone())).is_err() {
-                return;
+        if !g.gop.is_empty() || key {
+            if g.gop_bytes + pkt.len() <= MAX_GOP_BYTES {
+                g.gop_bytes += pkt.len();
+                g.gop.push(pkt.clone());
+            } else if g.gop.len() > 1 {
+                log::warn!("GOP cache full; late viewers will see artifacts until the next keyframe");
+                g.gop.truncate(1);
             }
         }
-        g.subscribers.push(ch);
+        if g.dump.is_none() {
+            if let Ok(path) = std::env::var("MIRROR_DUMP_H264") {
+                g.dump = std::fs::File::create(path).ok();
+            }
+        }
+        if let Some(f) = g.dump.as_mut() {
+            use std::io::Write;
+            let _ = f.write_all(payload);
+        }
+        // periodic throughput log (packets, keyframes) for diagnosing stalls
+        let now = std::time::Instant::now();
+        let since = *g.stats.2.get_or_insert(now);
+        g.stats.0 += 1;
+        g.stats.1 += key as u32;
+        if now.duration_since(since).as_secs() >= 5 {
+            log::debug!("video: {} pkts ({} key) in 5s, {} viewers", g.stats.0, g.stats.1, g.subscribers.len());
+            g.stats = (0, 0, Some(now));
+        }
+        // a failed send means the viewer window closed: drop that subscriber
+        g.subscribers.retain(|(_, c)| c.send(Response::new(pkt.clone())).is_ok());
     }
 
-    /// Called on reconnect / resolution change: stale keyframes would confuse the decoder.
+    /// Replays the cached GOP so the new viewer decodes up to "now" before going live.
+    pub fn subscribe(&self, ch: Channel<Response>) -> u32 {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.next_id += 1;
+        let id = g.next_id;
+        if g.gop.iter().all(|p| ch.send(Response::new(p.clone())).is_ok()) {
+            g.subscribers.push((id, ch));
+        }
+        id
+    }
+
+    pub fn unsubscribe(&self, id: u32) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.subscribers.retain(|(i, _)| *i != id);
+    }
+
+    /// Called on reconnect / resolution change: stale frames would confuse the decoder.
     pub fn reset(&self) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.last_keyframe = None;
+        g.gop.clear();
+        g.gop_bytes = 0;
         g.first_ts = None;
     }
 }

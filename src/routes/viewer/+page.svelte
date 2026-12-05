@@ -221,7 +221,7 @@
   canvas[hidden] {
     display: none;
   }
-  .bottom {
+  .bar.bottom {
     inset: auto 0 0 0;
     justify-content: flex-start;
     padding: 18px 12px 10px;
